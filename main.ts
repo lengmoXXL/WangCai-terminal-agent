@@ -403,9 +403,10 @@ export async function activate(context: MainContext) {
   // on a topic of its own. Status is left out of this comparison for the same reason.
   const shapeOf = (list: WorkspaceRow[]) => JSON.stringify(list.map(({ status, ...rest }) => rest));
   let announced = '';
-  let announcedFront = '';
+  // A live directory read between polls can mark the announced cwd unknown until the next refresh.
+  let announcedFront: { shape: string; workspaceId?: string; cwd?: string | null } | undefined;
   // The window draws the list from this, and the tab views follow whichever workspace is in front.
-  async function announce() {
+  async function announce(forceFront = false) {
     context.ui.publish('config', { workspaces, active });
     // The front decides what each row draws, so every row is worked out again here.
     for (const workspace of workspaces) reportStatus(workspace.id);
@@ -421,10 +422,12 @@ export async function activate(context: MainContext) {
     const front: WorkspaceActive | null = machine && workspace && session?.exit_code === null
       ? { machine, sessionId: session.id, workspaceId: workspace.id, name: nameOf(workspace) }
       : null;
-    const frontShape = JSON.stringify(front);
-    if (frontShape !== announcedFront) {
-      announcedFront = frontShape;
+    const previous = announcedFront;
+    announcedFront = { shape: JSON.stringify(front), workspaceId: front?.workspaceId, cwd: front ? workspace?.cwd : undefined };
+    if (forceFront || announcedFront.shape !== previous?.shape) {
       await context.global.publish('workspace:active', front);
+    } else if (front && announcedFront.cwd !== previous?.cwd) {
+      await context.global.publish('workspace:cwd', front.workspaceId);
     }
   }
 
@@ -440,7 +443,8 @@ export async function activate(context: MainContext) {
   async function cwdOf(sessionId: string) {
     const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
     if (!workspace) return undefined;
-    return (await located(workspace))?.cwd;
+    const at = await located(workspace);
+    if (at && locationIsCurrent(workspace, at)) return at.cwd;
   }
 
   /** Runs one script on a machine, with the arguments it reads as `$1`, `$2`, and so on. */
@@ -471,20 +475,29 @@ export async function activate(context: MainContext) {
 
   // Where a workspace's work sits now, and the connection that reaches it: a codex workspace keeps the directory it
   // was opened with on its machine, a shell workspace is wherever its shell is. Undefined when unreadable.
-  async function located(workspace: Workspace): Promise<{ node: MachineConnection; cwd: string } | undefined> {
+  type Location = { node: MachineConnection; cwd: string; sessionId?: string; generation?: number };
+  async function located(workspace: Workspace): Promise<Location | undefined> {
     const node = connections.get(workspace.machineId);
     if (!node) return undefined;
-    if (workspace.type === 'codex') return workspace.cwd ? { node, cwd: workspace.cwd } : undefined;
-    if (!workspace.sessionId) return undefined;
-    const cwd = await node.pty.cwd(workspace.sessionId).catch(() => undefined);
-    return cwd === undefined ? undefined : { node, cwd };
+    const sessionId = workspace.sessionId;
+    if (workspace.type === 'codex') return workspace.cwd ? { node, cwd: workspace.cwd, sessionId } : undefined;
+    if (!sessionId) return undefined;
+    const generation = node.state.generation;
+    const cwd = await node.pty.cwd(sessionId).catch(() => undefined);
+    return cwd === undefined ? undefined : { node, cwd, sessionId, generation };
+  }
+
+  function locationIsCurrent(workspace: Workspace, at: Location) {
+    const { status, generation } = at.node.state;
+    return workspace.sessionId === at.sessionId && connections.get(workspace.machineId) === at.node && workspaces.includes(workspace)
+      && (at.generation === undefined || (status === 'connected' && generation === at.generation));
   }
 
   // Walks the workspaces whose terminal is up, each with the directory its shell is in now.
   async function* terminals() {
     for (const workspace of workspaces) {
       const at = await located(workspace);
-      if (at) yield { workspace, node: at.node, cwd: at.cwd };
+      if (at) yield { workspace, at };
     }
   }
 
@@ -509,9 +522,9 @@ export async function activate(context: MainContext) {
   const GIT_REFRESH = 5000;
   const follow = alone(async () => {
     let changed = false;
-    for await (const { workspace, node, cwd } of terminals()) {
-      // The local shell of a codex workspace says nothing about where its work happens.
-      if (workspace.type === 'codex') continue;
+    for await (const { workspace, at } of terminals()) {
+      if (workspace.type === 'codex' || !locationIsCurrent(workspace, at)) continue;
+      const { node, cwd } = at;
       // A replacement terminal opens where this shell is.
       if (cwd !== workspace.cwd) {
         workspace.cwd = cwd;
@@ -520,19 +533,20 @@ export async function activate(context: MainContext) {
       // A name given by hand stays what it is, wherever the shell goes.
       if (workspace.manual) continue;
       const home = await homeOf(workspace.machineId, node);
+      if (workspace.manual || !locationIsCurrent(workspace, at)) continue;
       const name = cwd === home ? '~' : posix.basename(cwd) || '/';
       if (name !== workspace.name) {
         workspace.name = name;
         changed = true;
       }
     }
-    if (changed) {
-      save();
-      await announce();
-    }
+    if (changed) save();
+    if (changed || announcedFront?.cwd === null) await announce();
   });
   const readGit = alone(async () => {
-    for await (const { workspace, node, cwd } of terminals()) {
+    for await (const { workspace, at } of terminals()) {
+      if (!locationIsCurrent(workspace, at)) continue;
+      const { node, cwd } = at;
       try {
         const env = { GIT_OPTIONAL_LOCKS: '0' };
         const run = (...args: string[]) => node.subprocess.exec('git', args, { cwd, env });
@@ -559,7 +573,10 @@ export async function activate(context: MainContext) {
     const workspace = workspaces.find((item) => item.id === workspaceId);
     if (!workspace) throw new Error('Unknown workspace');
     const at = await located(workspace);
-    if (at) return at.cwd;
+    if (at && locationIsCurrent(workspace, at)) {
+      if (workspace.id === announcedFront?.workspaceId && at.cwd !== workspace.cwd) announcedFront.cwd = null;
+      return at.cwd;
+    }
     if (!workspace.cwd) throw new Error('Workspace has no directory yet');
     return workspace.cwd;
   }));
@@ -689,8 +706,7 @@ export async function activate(context: MainContext) {
   }));
   handlers.push(context.global.subscribe('workspace:query', () => {
     // A tab that opens later asks for what it missed: this answer goes out even when nothing moved since.
-    announcedFront = '';
-    void announce();
+    void announce(true);
   }));
   handlers.push(context.ui.handle('address', ({ machineId }: { machineId: string }) => {
     const node = connections.get(machineId);
