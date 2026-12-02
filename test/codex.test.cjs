@@ -30,10 +30,11 @@ test('a codex workspace asks for its remote directory before it starts', { timeo
   assert.equal(storedWorkspace(home).machineId, 'wangcai-test.invalid');
   assert.equal(storedWorkspace(home).sessionId, undefined);
   await tabs(page).filter({ hasText: 'codex + 测试服务器' }).waitFor();
-  // The machine cannot be reached, so the answer is refused in place and the directory stays unanswered.
+  // The machine cannot be reached, so the answer is refused with an error card and the directory stays unanswered.
   await prompt.locator('input').fill('~/project');
   await page.keyboard.press('Enter');
-  await prompt.locator('.codex-prompt-error').waitFor();
+  await page.locator('.notification.error').waitFor();
+  assert.match(readFileSync(join(home, '.local/share/wangcai/logs/terminal-agent.log'), 'utf8'), /\[error\]/);
   assert.equal(storedWorkspace(home).cwd, undefined);
   await close();
 }));
@@ -55,9 +56,11 @@ test('an error message clears itself after a while', { timeout: 180000 }, () => 
   await prompt.waitFor();
   await prompt.locator('input').fill('~/definitely-not-here');
   await page.keyboard.press('Enter');
-  const message = prompt.locator('.codex-prompt-error');
+  const message = page.locator('.notification.error');
   await message.waitFor();
   await message.waitFor({ state: 'detached', timeout: 15000 });
+  // The card goes away, but the plugin's log keeps what was wrong.
+  assert.match(readFileSync(join(home, '.local/share/wangcai/logs/terminal-agent.log'), 'utf8'), /目录不存在/);
   await close();
 }));
 
@@ -169,6 +172,8 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
       connect: async (machine) => machine.host ? remote : connect(),
       ui: { handle: (name, handler) => { handlers.set(name, handler); return () => handlers.delete(name); }, publish() {} },
       global: { subscribe: () => () => {}, publish: async () => {} },
+      log: { info() {}, warn() {}, error() {}, file: () => ({ info() {}, warn() {}, error() {} }) },
+      notify: { info() {}, warn() {}, error() {} },
     });
     return { stop, request: (name, params) => handlers.get(name)(params) };
   };

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { until, withHome } = require('@lengmoxxl/wangcai-testkit');
-const { activeTerminal, createWorkspace, lists, paneErrors, run, screen } = require('./terminal-agent-ui.cjs');
+const { activeTerminal, createWorkspace, lists, errorCards, run, screen } = require('./terminal-agent-ui.cjs');
 
 test('what a program in the terminal copies reaches the system clipboard', { timeout: 180000 }, () => withHome('wangcai-clipboard', lists, async ({ open }) => {
   const { page } = await open();
@@ -51,5 +51,5 @@ test('pasting clipboard images writes a rotated cache and inserts its path into 
   await until(async () => (await screen(page)).includes('TEXT_PASTE_UNCHANGED'));
   assert.equal(readdirSync(directory).length, 1);
   assert.ok(!(await screen(page)).includes('IGNORE_CLIPBOARD_TEXT'));
-  assert.equal(await paneErrors(page), 0);
+  assert.equal(await errorCards(page), 0);
 }));

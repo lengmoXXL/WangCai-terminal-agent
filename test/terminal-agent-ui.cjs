@@ -40,8 +40,8 @@ const pluginDirectory = (id) => resolve(__dirname, `../../WangCai-${id}`);
 // What the terminal in front draws.
 const screen = (page) => page.evaluate((selector) => document.querySelector(`${selector} .xterm-rows`)?.textContent ?? '', ACTIVE_TERMINAL);
 
-// What the pane reports as wrong, which a healthy one leaves empty.
-const paneErrors = (page) => activeTerminal(page).locator('.terminal-message.error').count();
+// The error cards the window's corner shows, which a healthy run leaves empty.
+const errorCards = (page) => page.locator('.notification.error').count();
 
 // The workspaces the agent holds now.
 const openWorkspaces = (page) => page.evaluate(async () => (await window.wangcai.call('request', 'terminal-agent', 'config')).workspaces);
@@ -78,4 +78,4 @@ const createWorkspace = async (page) => {
   await until(async () => /\S/.test(await screen(page)));
 };
 
-module.exports = { lists, pluginDirectory, openWorkspaceMenu, ACTIVE_TERMINAL, activeTerminal, run, createWorkspace, openView, screen, paneErrors, openWorkspaces, storedConfig, storedWorkspace, tabs, closeWorkspace, names, settled, runUntilShown };
+module.exports = { lists, pluginDirectory, openWorkspaceMenu, ACTIVE_TERMINAL, activeTerminal, run, createWorkspace, openView, screen, errorCards, openWorkspaces, storedConfig, storedWorkspace, tabs, closeWorkspace, names, settled, runUntilShown };

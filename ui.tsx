@@ -32,26 +32,18 @@ const concat = (chunks: Uint8Array[]) => {
   return joined;
 };
 
-// An error is a notification, not a permanent state: it clears itself a few seconds after it appears.
-function useError() {
-  const [error, setError] = useState('');
-  useEffect(() => {
-    if (!error) return;
-    const timer = setTimeout(() => setError(''), 5000);
-    return () => clearTimeout(timer);
-  }, [error]);
-  return [error, setError] as const;
-}
-
 function TerminalPane({ context, session, active, connected, generation, profile, machineId }: {
   context: UiContext; session: Session; active: boolean; connected: boolean; generation: number; profile: Settings; machineId: string;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
   const fit = useRef<() => void>(null);
-  const [error, setError] = useError();
+  // The pane's own cue while its socket is down: it stays past the corner card, until a snapshot arrives.
+  const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
+    // A new connection draws no cue from the one before it; a machine that is down keeps the reconnecting cue.
+    setReconnecting(!connected);
     const surface = element.current!;
     const term = new Terminal({
       fontSize: profile.font.size, lineHeight: profile.font.lineHeight,
@@ -65,14 +57,14 @@ function TerminalPane({ context, session, active, connected, generation, profile
     term.loadAddon(addon);
     // What a program in the terminal copies goes to the system clipboard: OSC 52.
     term.loadAddon(new ClipboardAddon());
-    const openAddress = (uri: string) => { void context.host.open(uri).catch((error: Error) => setError(error.message)); };
+    const openAddress = (uri: string) => { void context.host.open(uri).catch((error: Error) => context.notify.error(error.message)); };
     // What the terminal prints as a web address is a link the app opens in a browser, on the click that holds
     // Command: on its own the click stays a click in the terminal.
     term.loadAddon(new WebLinksAddon((event, uri) => { if (event.metaKey) openAddress(uri); }));
     term.open(surface);
     const links = registerFileLinks(term, {
       resolve: (paths) => api.resolve(session.id, paths),
-      activate: (path, line, column) => { void api.click(session.id, { path, line, column }).catch((error: Error) => setError(error.message)); },
+      activate: (path, line, column) => { void api.click(session.id, { path, line, column }).catch((error: Error) => context.notify.error(error.message)); },
       openAddress,
     });
     // Command is what shows a link, and what the click on it opens with.
@@ -105,7 +97,6 @@ function TerminalPane({ context, session, active, connected, generation, profile
       chunks.push(data);
       if (!frame) frame = requestAnimationFrame(flush);
     };
-    setError('');
     const send = (op: string, params: Record<string, unknown> = {}) => {
       socket!.send(JSON.stringify({ op, session_id: session.id, ...params }));
     };
@@ -128,10 +119,16 @@ function TerminalPane({ context, session, active, connected, generation, profile
       send('resize', { rows: term.rows, cols: term.cols });
     };
     if (connected) {
+      let down = false;
       const reconnect = (error: Error) => {
         if (!alive || retry !== undefined) return;
         ready = false;
-        setError(`${error.message}，正在重连…`);
+        // The drop is told once, on the way down; the retries after it stay quiet and keep the pane's cue instead.
+        if (!down) {
+          down = true;
+          setReconnecting(true);
+          context.notify.error(`${error.message}，正在重连…`);
+        }
         retry = setTimeout(() => void connect(), Math.min(1000 * 2 ** attempt++, 5000));
       };
       // The app hands out another port when it reconnects, so every attempt asks for the address again.
@@ -151,7 +148,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
           if (!alive) return;
           if (typeof data === 'string') {
             const reply = JSON.parse(data);
-            if (reply.error) setError(reply.error);
+            if (reply.error) context.notify.error(reply.error);
             return;
           }
           // What the agent is doing is told by its output, so a hidden pane keeps reporting it too.
@@ -165,8 +162,10 @@ function TerminalPane({ context, session, active, connected, generation, profile
           const event = JSON.parse(decoder.decode(bytes.subarray(4, 4 + length))) as { event: string; rows: number; cols: number };
           const payload = bytes.subarray(4 + length);
           if (event.event === 'snapshot') {
-            setError('');
             ready = true;
+            // The snapshot is the connection back: the pane's cue ends here, and a later drop tells a new card.
+            down = false;
+            setReconnecting(false);
             replaying = true;
             chunks = [];
             resetTerminal(term);
@@ -216,7 +215,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
         const path = await api.image(session.id, dataUrl);
         if (!alive || !ready || replaying || socket?.readyState !== WebSocket.OPEN) return;
         term.paste(/^[\w/.-]+$/.test(path) ? path : `'${path.replace(/'/g, "'\\''")}'`);
-      }).catch((error: Error) => { if (alive) setError(error.message); });
+      }).catch((error: Error) => { if (alive) context.notify.error(error.message); });
     };
     term.attachCustomKeyEventHandler((event) => !(event.key.toLowerCase() === 'v' && (event.metaKey || event.ctrlKey) && !event.altKey));
     // Capture image pastes before xterm consumes the clipboard as plain text.
@@ -299,15 +298,14 @@ function TerminalPane({ context, session, active, connected, generation, profile
 
   return <div className={`terminal-pane ${active ? 'active' : ''}`}>
     <div className="terminal-surface" ref={element} />
-    {error && <div className="terminal-message error">{error}</div>}
+    {reconnecting && <div className="terminal-reconnecting">正在重连…</div>}
   </div>;
 }
 
 // A codex workspace before its directory is answered: ask for the directory, completing from the machine's fs.
-function CodexPrompt({ workspace }: { workspace: Workspace }) {
+function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Workspace }) {
   const [value, setValue] = useState('~/');
   const [names, setNames] = useState<string[]>([]);
-  const [error, setError] = useError();
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
@@ -328,8 +326,7 @@ function CodexPrompt({ workspace }: { workspace: Workspace }) {
     event.preventDefault();
     if (busy || !value.trim()) return;
     setBusy(true);
-    setError('');
-    api.codexOpen(workspace.id, value).catch((error: Error) => { setError(error.message); setBusy(false); });
+    api.codexOpen(workspace.id, value).catch((error: Error) => { context.notify.error(error.message); setBusy(false); });
   };
   const complete = () => {
     if (names.length === 0) return;
@@ -347,7 +344,6 @@ function CodexPrompt({ workspace }: { workspace: Workspace }) {
           <button type="button" onClick={() => { setValue(`${parent}${name}/`); input.current?.focus(); }}>{name}/</button>
         </li>)}
       </ul>}
-      {error && <div className="codex-prompt-error">{error}</div>}
       <div className="codex-prompt-hint">{busy ? '正在连接…' : 'Enter 打开 · Tab 补全'}</div>
     </form>
   </div>;
@@ -355,8 +351,9 @@ function CodexPrompt({ workspace }: { workspace: Workspace }) {
 
 function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const [config, setConfig] = useState<Config>();
+  const [configFailed, setConfigFailed] = useState(false);
+  const [reload, setReload] = useState(0);
   const [states, setStates] = useState<Record<string, MachineState>>({});
-  const [error, setError] = useError();
   const reopening = useRef(false);
 
   useEffect(() => {
@@ -364,26 +361,39 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     const apply = (next: Config) => {
       frontSessionId = next.workspaces.find((workspace) => workspace.id === next.active)?.sessionId;
       setConfig(next);
+      setConfigFailed(false);
     };
     const offConfig = api.onConfig(apply);
     // The window may mount after a machine is already connected: ask for what happened before it listened.
-    void api.states().then((list) => setStates((states) => ({ ...Object.fromEntries(list.map((state) => [state.machineId, state])), ...states }))).catch((error: Error) => setError(error.message));
-    void api.config().then(apply).catch((error: Error) => setError(error.message));
+    void api.states().then((list) => setStates((states) => ({ ...Object.fromEntries(list.map((state) => [state.machineId, state])), ...states }))).catch((error: Error) => context.notify.error(error.message));
+    void api.config().then(apply).catch((error: Error) => { setConfigFailed(true); context.notify.error(error.message); });
     return () => { off(); offConfig(); };
-  }, []);
+  }, [reload]);
   // The window says which workspace is in front; what runs in it is this plugin's business.
   const front = config?.workspaces.find((workspace) => workspace.id === config.active);
-  const machineError = front ? states[terminalMachineOf(front)]?.error : undefined;
-  // The machine error is copied into the transient error so it clears itself after a few seconds like the rest.
-  useEffect(() => { if (machineError) setError(machineError); }, [machineError]);
-  if (!config) return <div className="loading">{error || '正在打开 旺财…'}</div>;
+  const machine = front ? states[terminalMachineOf(front)] : undefined;
+  const machineError = machine?.error;
+  const machineConnected = machine?.status === 'connected';
+  // The machine error is told as a card that clears itself after a few seconds, and kept in the plugin's log.
+  // It is told on the way down only: a reconnect cycle that clears and sets the same text tells nothing new,
+  // and the same text earns a card again only after the machine has connected in between.
+  const toldError = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (machineConnected) { toldError.current = undefined; return; }
+    if (!machineError || machineError === toldError.current) return;
+    toldError.current = machineError;
+    context.notify.error(machineError);
+  }, [machineError, machineConnected]);
+  if (!config) return <div className="loading">{configFailed
+    ? <button type="button" onClick={() => setReload((value) => value + 1)}>配置加载失败，点击重试</button>
+    : '正在打开 旺财…'}</div>;
   const sessionFor = (workspace: Workspace) => (states[terminalMachineOf(workspace)]?.sessions ?? []).find((session) => session.id === workspace.sessionId);
   const frontSession = front ? sessionFor(front) : undefined;
   const exited = Boolean(front && frontSession && frontSession.exit_code !== null);
   const reopen = () => {
     if (!front || reopening.current) return;
     reopening.current = true;
-    void api.selectWorkspace(front.id).catch((error: Error) => setError(error.message)).finally(() => { reopening.current = false; });
+    void api.selectWorkspace(front.id).catch((error: Error) => context.notify.error(error.message)).finally(() => { reopening.current = false; });
   };
   // The exited pane keeps the keys, so Enter is taken here before the terminal sees it; a focused button takes its own Enter.
   return <div className="terminal-area" onKeyDownCapture={(event) => {
@@ -393,10 +403,9 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     event.stopPropagation();
     reopen();
   }}>
-    {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
     {config.workspaces.map((workspace) => {
       if (workspace.type === 'codex' && !workspace.cwd) {
-        return workspace.id === config.active ? <CodexPrompt key={workspace.id} workspace={workspace} /> : null;
+        return workspace.id === config.active ? <CodexPrompt key={workspace.id} context={context} workspace={workspace} /> : null;
       }
       const terminalMachine = terminalMachineOf(workspace);
       const session = sessionFor(workspace);

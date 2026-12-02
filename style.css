@@ -4,7 +4,7 @@
 .wangcai-terminal-agent button:hover { background: var(--wc-overlay); }
 .wangcai-terminal-agent button:focus-visible { outline: 2px solid var(--wc-accent); outline-offset: -2px; }
 .wangcai-terminal-agent .terminal-area { position: relative; display: flex; height: 100%; flex-direction: column; }
-.wangcai-terminal-agent .terminal-pane { display: none; flex: 1; min-height: 0; padding: 10px 8px 6px 12px; flex-direction: column; }
+.wangcai-terminal-agent .terminal-pane { position: relative; display: none; flex: 1; min-height: 0; padding: 10px 8px 6px 12px; flex-direction: column; }
 .wangcai-terminal-agent .terminal-pane.active { display: flex; }
 /* Writing a caret past the last column — an input method widens it with what it is composing — would otherwise scroll the
    page around this one to bring that caret into view, and a page that scrolls moves the terminal left under its edge.
@@ -15,12 +15,10 @@
 .wangcai-terminal-agent .terminal-surface .xterm-rows > div { width: max-content !important; }
 /* xterm draws its own scrollbar; the viewport's native one only steals the width the grid is sized for. */
 .wangcai-terminal-agent .terminal-surface .xterm-viewport::-webkit-scrollbar { display: none; }
-.wangcai-terminal-agent .terminal-message { flex-shrink: 0; display: flex; align-items: center; gap: 8px; color: var(--wc-muted); font-size: 11px; padding: 6px 0; }
-.wangcai-terminal-agent .terminal-message.error { color: var(--wc-red); }
+/* The corner card leaves after a few seconds, but a socket still down keeps this small cue on the pane itself. */
+.wangcai-terminal-agent .terminal-reconnecting { position: absolute; top: 12px; right: 12px; padding: 2px 8px; border: 1px solid var(--wc-border); border-radius: 4px; background: var(--wc-surface); color: var(--wc-muted); font-size: 11px; pointer-events: none; }
 .wangcai-terminal-agent .terminal-exit { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: color-mix(in srgb, var(--wc-background) 85%, transparent); }
 .wangcai-terminal-agent .terminal-exit-label { font-size: 12px; color: var(--wc-muted); }
-.wangcai-terminal-agent .error-banner { position: relative; z-index: 1; display: flex; gap: 12px; justify-content: space-between; padding: 8px 12px; font-size: 11px; background: var(--wc-overlay); color: var(--wc-yellow); max-height: 100px; overflow: auto; white-space: pre-wrap; }
-.wangcai-terminal-agent .error-banner button { padding: 0 5px; align-self: flex-start; }
 .wangcai-terminal-agent .loading { display: grid; place-items: center; height: 100%; color: var(--wc-muted); }
 /* The codex directory ask mirrors Core's prompt-dialog: same card, field and list metrics. */
 .wangcai-terminal-agent .codex-prompt { display: grid; place-items: center; height: 100%; }
@@ -30,5 +28,4 @@
 .wangcai-terminal-agent .codex-prompt input:focus-visible { outline: 2px solid var(--wc-accent); outline-offset: -2px; }
 .wangcai-terminal-agent .codex-prompt-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; }
 .wangcai-terminal-agent .codex-prompt-list button { width: 100%; text-align: left; padding: 5px 6px; border: 0; border-radius: 3px; font: inherit; }
-.wangcai-terminal-agent .codex-prompt-error { font-size: 11px; color: var(--wc-red); white-space: pre-wrap; }
 .wangcai-terminal-agent .codex-prompt-hint { font-size: 11px; color: var(--wc-muted); }

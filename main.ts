@@ -42,7 +42,7 @@ function machineEnvironment(input: unknown): Record<string, string> | undefined 
 }
 
 /** The machines init.ts names, local first: a host is both the id and the ssh target, and 'local' is reserved. */
-function machineList(given: unknown[]): Machine[] {
+function machineList(given: unknown[], warn: (message: string) => void): Machine[] {
   const machines = [LOCAL];
   for (const entry of given) {
     const { name, host, env } = (entry ?? {}) as { name?: unknown; host?: unknown; env?: unknown };
@@ -52,7 +52,7 @@ function machineList(given: unknown[]): Machine[] {
       continue;
     }
     if (typeof name !== 'string' || !name.trim() || typeof host !== 'string' || host.startsWith('-') || !/^[\w.@:+-]+$/.test(host)) {
-      console.error('Unusable machine in init.ts, expected { name, host }:', entry);
+      warn(`Unusable machine in init.ts, expected { name, host }: ${JSON.stringify(entry)}`);
       continue;
     }
     if (machines.some((machine) => machine.id === host)) continue;
@@ -80,7 +80,7 @@ function parseGitStatus(stdout: Uint8Array): WorkspaceGit {
 export async function activate(context: MainContext) {
   const path = join(context.host.dataDirectory, 'config.json');
   const settings: { machines: unknown[]; images: { maxCount: number }; codex: CodexSettings } = context.host.config;
-  const machines = machineList(settings.machines);
+  const machines = machineList(settings.machines, (message) => context.notify.warn(message));
   let workspaces: Workspace[] = [];
   let active: string | undefined;
   const connections = new Map<string, MachineConnection>();

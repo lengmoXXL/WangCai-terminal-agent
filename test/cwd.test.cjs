@@ -39,6 +39,8 @@ async function workspaceFixture(t) {
         if (topic === 'workspace:cwd') events.push([topic, value]);
       },
     },
+    log: { info() {}, warn() {}, error() {}, file: () => ({ info() {}, warn() {}, error() {} }) },
+    notify: { info() {}, warn() {}, error() {} },
   });
   t.after(stop);
   const select = (id = 'front') => handlers.get('workspace-select')({ id });
