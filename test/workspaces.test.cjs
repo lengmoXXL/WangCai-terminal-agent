@@ -165,6 +165,22 @@ test('Enter reopens an exited terminal without a click', { timeout: 180000 }, ()
   await runUntilShown(page, "printf 'REOPENED_%s\\n' ok", 'REOPENED_ok');
 }));
 
+test('a paste larger than the node input limit arrives whole', { timeout: 180000 }, () => withWindow('wangcai-big-paste', lists, async ({ page }) => {
+  await createWorkspace(page);
+  await run(page, "stty raw; head -c 70000 | wc -c | awk '{print \"BYTES:\" $1}'");
+  // Let stty put the tty in raw mode before the oversized bytes arrive.
+  await page.waitForTimeout(300);
+  // 70 000 bytes is over the node's 64 KiB input chunk, so it must go out in pieces and still arrive whole. Raw mode
+  // reads them as a stream the way a shell's line editor does; head exits once it has them all.
+  await page.evaluate((selector) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'x'.repeat(70000));
+    const target = document.querySelector(`${selector} .xterm-helper-textarea`);
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, ACTIVE_TERMINAL);
+  await until(async () => (await screen(page)).includes('BYTES:70000'));
+}));
+
 test('what is typed as a workspace opens reaches its own terminal', { timeout: 180000 }, () => withWindow('wangcai-workspace-typing', lists, async ({ page, errors }) => {
   await createWorkspace(page);
   await runUntilShown(page, 'echo first', 'first');

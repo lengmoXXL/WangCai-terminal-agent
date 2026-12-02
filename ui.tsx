@@ -32,13 +32,24 @@ const concat = (chunks: Uint8Array[]) => {
   return joined;
 };
 
+// An error is a notification, not a permanent state: it clears itself a few seconds after it appears.
+function useError() {
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => setError(''), 5000);
+    return () => clearTimeout(timer);
+  }, [error]);
+  return [error, setError] as const;
+}
+
 function TerminalPane({ context, session, active, connected, generation, profile, machineId }: {
   context: UiContext; session: Session; active: boolean; connected: boolean; generation: number; profile: Settings; machineId: string;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
   const fit = useRef<() => void>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useError();
 
   useEffect(() => {
     const surface = element.current!;
@@ -98,6 +109,20 @@ function TerminalPane({ context, session, active, connected, generation, profile
     const send = (op: string, params: Record<string, unknown> = {}) => {
       socket!.send(JSON.stringify({ op, session_id: session.id, ...params }));
     };
+    // The node refuses an input chunk over 64 KiB, so a large paste goes out in pieces that fit, split on code points
+    // so a multi-byte character is never cut in half.
+    const sendInput = (data: string) => {
+      let parts: string[] = [];
+      let bytes = 0;
+      for (const ch of data) {
+        const code = ch.codePointAt(0)!;
+        const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+        if (bytes + size > 65_536) { send('input', { data: parts.join('') }); parts = []; bytes = 0; }
+        parts.push(ch);
+        bytes += size;
+      }
+      if (parts.length) send('input', { data: parts.join('') });
+    };
     const sendSize = () => {
       if (!ready || replaying) return;
       send('resize', { rows: term.rows, cols: term.cols });
@@ -155,7 +180,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
               }
               const queued = pending;
               pending = [];
-              for (const data of queued) send('input', { data });
+              for (const data of queued) sendInput(data);
             });
             return;
           }
@@ -169,7 +194,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       // A pane is focused before its snapshot arrives; dropping the keys typed in between loses what a person types
       // right after opening or switching a workspace.
       if (!ready || replaying) { pending.push(data); return; }
-      send('input', { data });
+      sendInput(data);
     });
     const resize = term.onResize(sendSize);
     let pasting = Promise.resolve();
@@ -282,7 +307,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
 function CodexPrompt({ workspace }: { workspace: Workspace }) {
   const [value, setValue] = useState('~/');
   const [names, setNames] = useState<string[]>([]);
-  const [error, setError] = useState('');
+  const [error, setError] = useError();
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
@@ -331,7 +356,7 @@ function CodexPrompt({ workspace }: { workspace: Workspace }) {
 function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const [config, setConfig] = useState<Config>();
   const [states, setStates] = useState<Record<string, MachineState>>({});
-  const [error, setError] = useState('');
+  const [error, setError] = useError();
   const reopening = useRef(false);
 
   useEffect(() => {
@@ -346,12 +371,14 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     void api.config().then(apply).catch((error: Error) => setError(error.message));
     return () => { off(); offConfig(); };
   }, []);
-  if (!config) return <div className="loading">{error || '正在打开 旺财…'}</div>;
   // The window says which workspace is in front; what runs in it is this plugin's business.
-  const front = config.workspaces.find((workspace) => workspace.id === config.active);
+  const front = config?.workspaces.find((workspace) => workspace.id === config.active);
+  const machineError = front ? states[terminalMachineOf(front)]?.error : undefined;
+  // The machine error is copied into the transient error so it clears itself after a few seconds like the rest.
+  useEffect(() => { if (machineError) setError(machineError); }, [machineError]);
+  if (!config) return <div className="loading">{error || '正在打开 旺财…'}</div>;
   const sessionFor = (workspace: Workspace) => (states[terminalMachineOf(workspace)]?.sessions ?? []).find((session) => session.id === workspace.sessionId);
   const frontSession = front ? sessionFor(front) : undefined;
-  const errorMessage = error || (front ? states[terminalMachineOf(front)]?.error : undefined);
   const exited = Boolean(front && frontSession && frontSession.exit_code !== null);
   const reopen = () => {
     if (!front || reopening.current) return;
@@ -366,7 +393,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     event.stopPropagation();
     reopen();
   }}>
-    {errorMessage && <div className="error-banner"><span>{errorMessage}</span>{error && <button onClick={() => setError('')}>×</button>}</div>}
+    {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
     {config.workspaces.map((workspace) => {
       if (workspace.type === 'codex' && !workspace.cwd) {
         return workspace.id === config.active ? <CodexPrompt key={workspace.id} workspace={workspace} /> : null;

@@ -38,6 +38,29 @@ test('a codex workspace asks for its remote directory before it starts', { timeo
   await close();
 }));
 
+test('an error message clears itself after a while', { timeout: 180000 }, () => withHome('wangcai-error-dismiss', {}, async ({ home, open }) => {
+  const init = join(home, '.config/wangcai/init.ts');
+  writeFileSync(init, `
+    export default {
+      workspaces: [
+        { id: 'terminal-agent', directory: ${JSON.stringify(pluginDirectory('terminal-agent'))}, config: { codex: { enabled: true } } },
+      ],
+      tabs: [],
+    };
+  `);
+  const { page, close } = await open();
+  await openWorkspaceMenu(page);
+  await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 codex + 本机' }).click();
+  const prompt = page.locator('.codex-prompt');
+  await prompt.waitFor();
+  await prompt.locator('input').fill('~/definitely-not-here');
+  await page.keyboard.press('Enter');
+  const message = prompt.locator('.codex-prompt-error');
+  await message.waitFor();
+  await message.waitFor({ state: 'detached', timeout: 15000 });
+  await close();
+}));
+
 test('a local codex workspace completes directories from the local home', { timeout: 180000 }, () => withHome('wangcai-codex-local', {}, async ({ home, open }) => {
   mkdirSync(join(home, 'project', 'sub'), { recursive: true });
   const init = join(home, '.config/wangcai/init.ts');
