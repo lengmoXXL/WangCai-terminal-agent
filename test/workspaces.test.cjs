@@ -152,6 +152,19 @@ test('a workspace whose terminal is gone opens again where it was', { timeout: 1
   await runUntilShown(page, 'pwd', directory);
 }));
 
+test('Enter reopens an exited terminal without a click', { timeout: 180000 }, () => withWindow('wangcai-enter-reopen', lists, async ({ home, page }) => {
+  await createWorkspace(page);
+  const previous = storedWorkspace(home).sessionId;
+  await run(page, 'exit');
+  const reopen = page.getByRole('button', { name: '重新打开' });
+  await reopen.waitFor();
+  // The keys are still in the exited pane; Enter there must reopen it, not need the mouse.
+  await page.keyboard.press('Enter');
+  await reopen.waitFor({ state: 'hidden' });
+  await until(() => storedWorkspace(home).sessionId !== previous);
+  await runUntilShown(page, "printf 'REOPENED_%s\\n' ok", 'REOPENED_ok');
+}));
+
 test('what is typed as a workspace opens reaches its own terminal', { timeout: 180000 }, () => withWindow('wangcai-workspace-typing', lists, async ({ page, errors }) => {
   await createWorkspace(page);
   await runUntilShown(page, 'echo first', 'first');

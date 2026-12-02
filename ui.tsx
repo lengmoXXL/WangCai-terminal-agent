@@ -332,6 +332,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const [config, setConfig] = useState<Config>();
   const [states, setStates] = useState<Record<string, MachineState>>({});
   const [error, setError] = useState('');
+  const reopening = useRef(false);
 
   useEffect(() => {
     const off = api.onState((state) => setStates((states) => ({ ...states, [state.machineId]: state })));
@@ -351,7 +352,20 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const sessionFor = (workspace: Workspace) => (states[terminalMachineOf(workspace)]?.sessions ?? []).find((session) => session.id === workspace.sessionId);
   const frontSession = front ? sessionFor(front) : undefined;
   const errorMessage = error || (front ? states[terminalMachineOf(front)]?.error : undefined);
-  return <div className="terminal-area">
+  const exited = Boolean(front && frontSession && frontSession.exit_code !== null);
+  const reopen = () => {
+    if (!front || reopening.current) return;
+    reopening.current = true;
+    void api.selectWorkspace(front.id).catch((error: Error) => setError(error.message)).finally(() => { reopening.current = false; });
+  };
+  // The exited pane keeps the keys, so Enter is taken here before the terminal sees it; a focused button takes its own Enter.
+  return <div className="terminal-area" onKeyDownCapture={(event) => {
+    if (!exited || event.key !== 'Enter' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+    if ((event.target as HTMLElement).closest('button')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    reopen();
+  }}>
     {errorMessage && <div className="error-banner"><span>{errorMessage}</span>{error && <button onClick={() => setError('')}>×</button>}</div>}
     {config.workspaces.map((workspace) => {
       if (workspace.type === 'codex' && !workspace.cwd) {
@@ -370,9 +384,9 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
         machineId={terminalMachine}
       /> : null;
     })}
-    {front && frontSession && frontSession.exit_code !== null && <div className="terminal-exit">
+    {exited && <div className="terminal-exit">
       <span className="terminal-exit-label">终端已退出</span>
-      <button onClick={() => void api.selectWorkspace(front.id).catch((error: Error) => setError(error.message))}>重新打开</button>
+      <button onClick={reopen}>重新打开</button>
     </div>}
   </div>;
 }
