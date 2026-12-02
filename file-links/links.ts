@@ -53,7 +53,10 @@ const scan = new RegExp(source, 'gu');
 const parse = new RegExp(`^${source}`, 'u');
 // A name that looks like a file even though nothing around it marks it as one: it holds a dot, as
 // `sample.ts` printed on its own does. Whether it exists decides if it becomes a link.
-const word = new RegExp(String.raw`(?<![\w.\\/~:-])[\p{L}\p{N}._-]*\.[\p{L}\p{N}._-]+`, 'gu');
+const word = new RegExp(String.raw`(?<![\w.\\/~:-])[\p{L}\p{N}._-]*\.[\p{L}\p{N}._-]+`, 'u');
+const fragmentCharacter = `(?:${character}|${separator}|[:#])`;
+const leadingFragment = new RegExp(`^${fragmentCharacter}+`, 'u');
+const trailingFragment = new RegExp(`(?<!${fragmentCharacter})${fragmentCharacter}+$`, 'u');
 
 /** What the text points at, or nothing when it is not a location. */
 export function fileLocation(text: string): FileLocation | undefined {
@@ -129,47 +132,29 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
     hovered.decorations.pointerCursor = held;
   };
 
-  // What a line was told about its paths, and the look that is on its way. xterm asks for a line
-  // again whenever it changes or the pointer returns to it, and answering that from here is what
-  // keeps the underline of a line still. A line the terminal wrapped is asked for from every row it
-  // covers, so it is remembered by what its rows say together, not by where the wrap put them.
+  // Cache each line's path lookups separately from its cell ranges, which can move on resize.
   const known = new Map<string, Record<string, string>>();
   const pending = new Map<string, Promise<Record<string, string>>>();
   let knownUntil = 0;
-  const ask = (text: string, paths: string[]) => {
-    const onTheWay = pending.get(text);
-    if (onTheWay) return onTheWay;
-    const look = targets.resolve(paths)
-      .then((resolved) => {
-        known.set(text, resolved);
-        return resolved;
-      })
-      // A failed look keeps whatever the line already knew, so a hiccup does not blink a link.
-      .catch((): Record<string, string> => known.get(text) ?? ({}))
-      .finally(() => pending.delete(text));
-    pending.set(text, look);
-    return look;
-  };
 
   const provider = term.registerLinkProvider({
     provideLinks(y, callback) {
-      const found = candidates(term, y);
-      if (!found.length) return callback([]);
-      const text = lineText(term, y);
+      const line = readLine(term, y - 1);
+      const found = candidates(term, y, line);
+      const paths = [...new Set(found.map(candidate => candidate.path))]
+        .filter(path => path.length <= maxPathLength)
+        .slice(0, maxPaths);
+      if (!paths.length) return callback([]);
+      const key = JSON.stringify([line.text, ...paths]);
       if (Date.now() > knownUntil) {
         known.clear();
         knownUntil = Date.now() + cacheTtl;
       }
-      const remembered = known.get(text);
-      const answer = (resolved: Record<string, string>) => {
-        // The line may have been rewritten, or rewrapped by a resize, while the answer was on its
-        // way. The answer says which paths exist; where they are is read off the buffer now.
-        if (lineText(term, y) !== text) return callback([]);
-        callback(candidates(term, y)
-          .filter(candidate => resolved[candidate.path])
+      const answer = (matches: Candidate[], resolved: Record<string, string>) => {
+        const existing = matches.filter(candidate => Object.hasOwn(resolved, candidate.path));
+        callback(existing
+          .filter((candidate, at) => !existing.some((other, index) => index < at && holds(other.range, candidate.range)))
           .map(candidate => {
-            // The link under the pointer is the one a key that changes has to reach, so it says
-            // where it is: xterm tells it when the pointer arrives and when it leaves.
             const link: ILink = {
               range: candidate.range,
               text: candidate.text,
@@ -183,11 +168,24 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
             return link;
           }));
       };
-      if (remembered) return answer(remembered);
-      const paths = [...new Set(found.map(candidate => candidate.path))]
-        .filter(path => path.length <= maxPathLength)
-        .slice(0, maxPaths);
-      void ask(text, paths).then(answer);
+      const remembered = known.get(key);
+      if (remembered) return answer(found, remembered);
+      let lookup = pending.get(key);
+      if (!lookup) {
+        lookup = targets.resolve(paths)
+          .then(resolved => {
+            known.set(key, resolved);
+            return resolved;
+          })
+          .catch((): Record<string, string> => ({}))
+          .finally(() => pending.delete(key));
+        pending.set(key, lookup);
+      }
+      void lookup.then(resolved => {
+        // Read positions again in case xterm reflowed the line during the lookup.
+        const current = readLine(term, y - 1);
+        answer(current.text === line.text ? candidates(term, y, current) : [], resolved);
+      });
     },
   });
   return {
@@ -196,18 +194,112 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
   };
 }
 
-// What a wrapped line says: the rows it covers joined, the way computeLink joins them to match
-// against.
-function lineText(term: Terminal, y: number) {
+type Candidate = FileLocation & { range: IBufferRange; text: string };
+type OutputLine = { first: number; last: number; text: string };
+
+// Read one output line, including any extra rows from xterm's own wrapping.
+function readLine(term: Terminal, at: number): OutputLine {
   const buffer = term.buffer.active;
-  let first = y - 1;
-  while (first > 0 && buffer.getLine(first)?.isWrapped) first--;
-  let text = '';
-  for (let at = first; ; at++) {
-    const line = buffer.getLine(at);
-    if (!line) return text;
-    text += line.translateToString(true).substring(0, term.cols);
-    if (!buffer.getLine(at + 1)?.isWrapped) return text;
+  let first = at;
+  let head = buffer.getLine(first);
+  while (first > 0 && head?.isWrapped) head = buffer.getLine(--first);
+  let last = first;
+  let text = head?.translateToString(true) ?? '';
+  for (;;) {
+    const next = buffer.getLine(last + 1);
+    if (!next?.isWrapped) return { first, last, text };
+    text += next.translateToString(true);
+    last++;
+  }
+}
+
+function codexLine(term: Terminal, { first, last, text }: OutputLine) {
+  const indent = /^(?:• | {2,})/.exec(text)?.[0];
+  if (!indent) return;
+  const content = text.slice(indent.length).trimEnd();
+  const leading = leadingFragment.exec(content)?.[0] ?? '';
+  const trailing = trailingFragment.exec(content)?.[0] ?? '';
+  return {
+    first, last, indent, leading, trailing,
+    wholeFragment: leading.length === content.length,
+    trailingOffset: indent.length + content.length - trailing.length,
+    atMargin: Boolean(term.buffer.active.getLine(last)?.translateToString(true, Math.max(0, term.cols - 2)).trim()),
+  };
+}
+
+function wrappedCandidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
+  const current = codexLine(term, line);
+  if (!current) return [];
+  type CodexLine = typeof current;
+  // Codex inserts a hard newline and a hanging indent. It can split a token at the right margin
+  // or after a slash or hyphen earlier in the row.
+  const joins = (before: CodexLine, after: CodexLine) => before.trailing && after.leading && after.indent.startsWith('  ') &&
+    (before.atMargin || /[/\\-]$/.test(before.trailing));
+  const lines = [current];
+  for (let after = current, length = current.leading.length; after.first > 0 && length <= maxPathLength;) {
+    const before = codexLine(term, readLine(term, after.first - 1));
+    if (!before || !joins(before, after)) break;
+    lines.unshift(before);
+    if (!before.wholeFragment) break;
+    length += before.leading.length;
+    after = before;
+  }
+  for (let before = current, length = current.trailing.length; length <= maxPathLength;) {
+    const after = codexLine(term, readLine(term, before.last + 1));
+    if (!after || !joins(before, after)) break;
+    lines.push(after);
+    if (!after.wholeFragment) break;
+    length += after.leading.length;
+    before = after;
+  }
+
+  const found: Candidate[] = [];
+  for (let index = 0; index < lines.length - 1; index++) {
+    const start = lines[index];
+    if (start.first > current.first) break;
+    let text = start.trailing;
+    for (let next = index + 1; next < lines.length; next++) {
+      const previous = lines[next - 1];
+      if (previous !== start && !previous.wholeFragment) break;
+      const end = lines[next];
+      const prefixLength = text.length;
+      text += end.leading;
+      if (text.length > maxPathLength) break;
+      if (end.last < current.first) continue;
+      const path = parse.exec(text)?.[0] ?? '';
+      const wordMatch = word.exec(text);
+      const name = wordMatch?.index === 0 ? wordMatch[0] : '';
+      const useName = name.length > path.length;
+      const match = useName ? name : path;
+      if (match.length <= prefixLength) continue;
+      const range = {
+        start: bufferPosition(term, start.first, start.trailingOffset),
+        end: bufferPosition(term, end.first, end.indent.length + match.length - prefixLength - 1, true),
+      };
+      if (y < range.start.y || y > range.end.y) continue;
+      const location = useName ? { path: name } : fileLocation(path);
+      found.push({ range, text: match, ...(location ?? { path: match }) });
+    }
+  }
+  return found.sort((a, b) => b.text.length - a.text.length);
+}
+
+// Match offsets are within an already-read line. Count xterm cells through that UTF-16 offset.
+function bufferPosition(term: Terminal, row: number, offset: number, end = false): IBufferCellPosition {
+  const buffer = term.buffer.active;
+  let line = buffer.getLine(row)!;
+  for (let length = line.translateToString(true).length; offset >= length; length = line.translateToString(true).length) {
+    offset -= length;
+    line = buffer.getLine(++row)!;
+  }
+  const cell = buffer.getNullCell();
+  for (let x = 0; ;) {
+    line.getCell(x, cell);
+    const width = Math.max(1, cell.getWidth());
+    // Cursor positioning can leave empty cells. xterm translates them to spaces.
+    offset -= cell.getChars().length || 1;
+    if (offset < 0) return { x: x + (end ? width : 1), y: row + 1 };
+    x += width;
   }
 }
 
@@ -216,7 +308,7 @@ function lineText(term: Terminal, y: number) {
 // readings of one name can share cells and disagree in width — the build-name rule reads `INSTALL`
 // inside `INSTALL.md` — so the wider reading is the one the line printed, and a path leads where two
 // readings are equally wide. The paths come first, and their order is what breaks that tie.
-function candidates(term: Terminal, y: number) {
+function candidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
   const found = [
     ...computeLink(y, scan, term).map(({ range, text }) => {
       const location = fileLocation(text);
@@ -225,8 +317,11 @@ function candidates(term: Terminal, y: number) {
     // The word regex captures nothing, so the link is its whole match.
     ...computeLink(y, word, term, 0).map(({ range, text }) => ({ range, text, path: text, line: undefined, column: undefined })),
   ];
-  return found.filter((candidate, at) => !found.some((other, index) =>
-    holds(other.range, candidate.range) && (!holds(candidate.range, other.range) || index < at)));
+  return [
+    ...wrappedCandidates(term, y, line),
+    ...found.filter((candidate, at) => !found.some((other, index) =>
+      holds(other.range, candidate.range) && (!holds(candidate.range, other.range) || index < at))),
+  ];
 }
 
 // Whether a point sits at or before another, so ranges can be compared cell by cell.

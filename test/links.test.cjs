@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
+const { Terminal } = require('@xterm/xterm');
 const { until, withHome } = require('@lengmoxxl/wangcai-testkit');
 const { ACTIVE_TERMINAL, createWorkspace, lists, run, runUntilShown } = require('./terminal-agent-ui.cjs');
 
@@ -87,6 +88,63 @@ test('a wrapped path is one line to the links, and a rewrap while a look is out 
   const cellOf = (character) => ({ x: (character % 16) + 1, y: Math.floor(character / 16) + 1 });
   assert.deepEqual(found.map((one) => one.text), [link], 'the line is still a link once the rows have been cut again');
   assert.deepEqual(found[0].range, { start: cellOf(at), end: cellOf(at + link.length - 1) }, 'the link covers the rows the path has now');
+});
+
+test('Codex hard wraps keep the full path and location clickable on each row', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 48, rows: 15, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const first = '/Users/lzy/Projects/WangCai-terminal-';
+  const relative = 'file-links/links.ts';
+  const second = `agent/${relative}`;
+  const path = first + second;
+  const segment = 'a'.repeat(46);
+  const end = `${'a'.repeat(28)}/实现.ts`;
+  const long = `packages/${segment}${segment}${end}`;
+  const existing = new Set([path, long, second, relative]);
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    activate: (...location) => clicks.push(location),
+  });
+
+  // Codex 0.172.0 at 48 columns, including indentation left by cursor movement.
+  await new Promise((resolve) => term.write([
+    `\x1b[?1049h•\x1b[3G测试路径 ${first}`,
+    `\x1b[3G${second}:153:7 以及句尾。`,
+    '',
+    '  packages/',
+    `  ${segment}`,
+    `  ${segment}`,
+    `  ${end}:12345:7`,
+    '',
+    '  /missing/',
+    `  ${relative}`,
+    '  /another/',
+    '',
+    `  ${relative}`,
+  ].join('\r\n'), resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  for (const { location, range } of [
+    { location: [path, 153, 7], range: { start: { x: 12, y: 1 }, end: { x: 33, y: 2 } } },
+    { location: [long, 12345, 7], range: { start: { x: 3, y: 4 }, end: { x: 46, y: 7 } } },
+  ]) {
+    for (let row = range.start.y; row <= range.end.y; row++) {
+      assert.equal(term.buffer.active.getLine(row - 1).isWrapped, false);
+      const [link] = await links(row);
+      assert.equal(link?.text, location.join(':'));
+      assert.deepEqual(link.range, range);
+      link.activate({ metaKey: false });
+      link.activate({ metaKey: true });
+      assert.deepEqual(clicks.splice(0), [location]);
+    }
+  }
+  assert.deepEqual(await links(9), []);
+  assert.equal((await links(10))[0].text, relative);
+  assert.deepEqual(await links(11), []);
+  assert.equal((await links(13))[0].text, relative);
 });
 
 test('an OSC 8 link opens its address in a browser on Command, and its path in its file', async () => {
