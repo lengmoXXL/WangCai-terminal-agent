@@ -51,6 +51,8 @@ function TerminalPane({ context, session, active, connected, generation, profile
       // xterm takes its scrollbar width from the overview ruler, which also paints the ruler outline.
       overviewRuler: { width: 10 },
       scrollback: 10_000, cols: session.cols, rows: session.rows,
+      // The file-link wavy line is drawn with registerDecoration, a proposed API.
+      allowProposedApi: true,
       theme: xtermTheme(theme),
     });
     const addon = new FitAddon();

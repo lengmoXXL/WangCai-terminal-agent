@@ -70,8 +70,8 @@ test('a wrapped path is one line to the links, and a rewrap while a look is out 
   assert.deepEqual(first.decorations, { underline: false, pointerCursor: false }, 'a link waits for Command');
   first.hover();
   handle.setCommand(true);
-  assert.deepEqual(first.decorations, { underline: true, pointerCursor: true }, 'the key shows the link under the pointer');
-  assert.deepEqual((await wrapped.links(2))[0].decorations, { underline: true, pointerCursor: true }, 'and a line read while it is held');
+  assert.deepEqual(first.decorations, { underline: false, pointerCursor: true }, 'the key turns the pointer to a hand over the link');
+  assert.deepEqual((await wrapped.links(2))[0].decorations, { underline: false, pointerCursor: true }, 'and a line read while it is held');
   handle.setCommand(false);
   assert.deepEqual(first.decorations, { underline: false, pointerCursor: false }, 'releasing it hides the link again');
 
@@ -194,10 +194,14 @@ test('an OSC 8 link opens its address in a browser on Command, and its path in i
 // What the terminal shows: every row, and the part of it a hover left a link on.
 const drawn = (page) => page.evaluate((selector) => {
   const rows = [...document.querySelectorAll(`${selector} .xterm-rows > div`)];
-  return {
-    rows: rows.map((row) => row.textContent),
-    links: rows.map((row) => [...row.querySelectorAll('span')].filter((span) => span.style.textDecoration === 'underline').map((span) => span.textContent).join('')),
-  };
+  const links = rows.map((row) => [...row.querySelectorAll('span')].filter((span) => span.style.textDecoration === 'underline').map((span) => span.textContent).join(''));
+  // A file link draws a wavy decoration instead of an underline: read the text it covers back onto its row.
+  const cellHeight = document.querySelector(`${selector} .xterm-screen`).clientHeight / rows.length;
+  for (const mark of document.querySelectorAll(`${selector} .file-link-wavy`)) {
+    const row = Math.round(parseFloat(mark.style.top) / cellHeight);
+    if (row >= 0 && row < rows.length) links[row] += mark.dataset.text;
+  }
+  return { rows: rows.map((row) => row.textContent), links };
 }, ACTIVE_TERMINAL);
 
 // Which rows carry a link now.
@@ -279,6 +283,26 @@ test('a path the terminal wrapped is one link on every row it covers, and the wr
   });
   assert.deepEqual(await linked(page), covers(rewrapped), 'the resize links the rows the path wraps now');
   assert.equal((await drawn(page)).links.join(''), path, 'after the resize the link is the path and nothing else');
+  await page.keyboard.up('Meta');
+}));
+
+test('the wavy line a file link draws skips the blank cells of an indented continuation', { timeout: 180000 }, () => withHome('wangcai-links-wavy', lists, async ({ home, open }) => {
+  const { page } = await open();
+  const path = 'skills/code-style/tests/results/20261203-072515';
+  mkdirSync(join(home, path), { recursive: true });
+  await createWorkspace(page);
+  await run(page, 'stty -echo');
+  await run(page, `cd '${home}'`);
+  // The path splits after a slash: a label row, then the rest on a row indented three spaces.
+  await runUntilShown(page, `clear; printf '%s\\n' 'result: skills/code-style/tests/results/' '   20261203-072515'`, '20261203-072515');
+  const marks = () => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .file-link-wavy`)]
+    .map((one) => ({ text: one.dataset.text, x: Number(one.dataset.x), top: parseFloat(one.style.top) }))
+    .sort((a, b) => a.top - b.top), ACTIVE_TERMINAL);
+  await page.keyboard.down('Meta');
+  await until(async () => (await marks()).length === 2, { act: () => hover(page, 0, 15) });
+  const wavy = await marks();
+  assert.equal(wavy.map((one) => one.text).join(''), path, 'the wavy covers the path and nothing else');
+  assert.equal(wavy[1].x, 3, 'the continuation wavy starts after the indent, not over its blank cells');
   await page.keyboard.up('Meta');
 }));
 

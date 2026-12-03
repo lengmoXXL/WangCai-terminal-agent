@@ -1,5 +1,5 @@
 import { computeLink } from 'xterm-link-provider';
-import type { IBufferCellPosition, IBufferRange, ILink, Terminal } from '@xterm/xterm';
+import type { IBufferCellPosition, IBufferRange, IDecoration, ILink, IMarker, Terminal } from '@xterm/xterm';
 import type { FileClick } from '@lengmoxxl/sdk';
 
 type FileLocation = Pick<FileClick, 'path' | 'line' | 'column'>;
@@ -107,6 +107,60 @@ interface LinkTargets {
   openAddress(uri: string): void;
 }
 
+// The wavy line a provider link draws instead of xterm's solid underline: one small wave repeated across the cell.
+const wave = (color = '#ffffff') =>
+  `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='6' height='3'><path d='M0 2 Q1.5 0.5 3 2 T6 2' fill='none' stroke='${color}' stroke-width='1'/></svg>`)}")`;
+
+// One decoration per run of non-blank cells, so blank cells stay unmarked. Decorations anchor to buffer lines
+// and follow scroll and resize on their own, whichever renderer draws the terminal.
+function wavyUnderline(term: Terminal) {
+  let marked: { marker: IMarker; decoration: IDecoration }[] = [];
+  const clear = () => {
+    for (const { marker, decoration } of marked) { decoration.dispose(); marker.dispose(); }
+    marked = [];
+  };
+  const show = (range: IBufferRange | undefined) => {
+    clear();
+    if (!range || !term.element) return;
+    const buffer = term.buffer.active;
+    const cursorLine = buffer.baseY + buffer.cursorY;
+    for (let y = range.start.y; y <= range.end.y; y++) {
+      const line = buffer.getLine(y - 1);
+      if (!line) continue;
+      const from = y === range.start.y ? range.start.x - 1 : 0;
+      const to = y === range.end.y ? range.end.x - 1 : term.cols - 1;
+      let run = -1;
+      for (let x = from; x <= to; x++) {
+        const blank = !(line.getCell(x)?.getChars() ?? '').trim();
+        if (!blank && run < 0) run = x;
+        if (run < 0 || (!blank && x !== to)) continue;
+        const start = run;
+        const width = (blank ? x : x + 1) - start;
+        const text = line.translateToString(false, start, start + width);
+        const marker = term.registerMarker(y - 1 - cursorLine);
+        const decoration = term.registerDecoration({ marker, x: start, width, height: 1 });
+        if (decoration) {
+          decoration.onRender(element => {
+            element.classList.add('file-link-wavy');
+            element.dataset.text = text;
+            element.dataset.x = String(start);
+            element.style.pointerEvents = 'none';
+            element.style.backgroundImage = wave(term.options.theme?.foreground);
+            element.style.backgroundRepeat = 'repeat-x';
+            element.style.backgroundPosition = 'left bottom';
+            element.style.backgroundSize = '6px 3px';
+          });
+          marked.push({ marker, decoration });
+        } else {
+          marker.dispose();
+        }
+        run = -1;
+      }
+    }
+  };
+  return { show, dispose: clear };
+}
+
 export function registerFileLinks(term: Terminal, targets: LinkTargets) {
   // An OSC 8 link hands over its target as text, which is read the same way a printed one is. It draws its own
   // pointer and underline on hover, which a provider's link only shows while Command is held.
@@ -121,15 +175,16 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
     },
   };
 
-  // What Command shows on a line of the provider's: a link hands xterm the two decorations it draws with, so a
-  // line read while the key is held is underlined and pointed at.
   let command = false;
   let hovered: ILink | undefined;
+  const wavy = wavyUnderline(term);
+  const refresh = () => {
+    if (hovered?.decorations) hovered.decorations.pointerCursor = command;
+    wavy.show(command ? hovered?.range : undefined);
+  };
   const setCommand = (held: boolean) => {
     command = held;
-    if (!hovered?.decorations) return;
-    hovered.decorations.underline = held;
-    hovered.decorations.pointerCursor = held;
+    refresh();
   };
 
   // Cache each line's path lookups separately from its cell ranges, which can move on resize.
@@ -158,9 +213,9 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
             const link: ILink = {
               range: candidate.range,
               text: candidate.text,
-              decorations: { underline: command, pointerCursor: command },
-              hover: () => { hovered = link; },
-              leave: () => { if (hovered === link) hovered = undefined; },
+              decorations: { underline: false, pointerCursor: command },
+              hover: () => { hovered = link; refresh(); },
+              leave: () => { if (hovered === link) { hovered = undefined; refresh(); } },
               activate: (event: MouseEvent) => {
                 if (event.metaKey) targets.activate(resolved[candidate.path], candidate.line, candidate.column);
               },
@@ -190,7 +245,7 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
   });
   return {
     setCommand,
-    dispose: () => provider.dispose(),
+    dispose: () => { provider.dispose(); wavy.dispose(); },
   };
 }
 
