@@ -147,6 +147,29 @@ test('Codex hard wraps keep the full path and location clickable on each row', a
   assert.equal((await links(13))[0].text, relative);
 });
 
+test('a path a label row splits at the margin is joined back from its indented continuation', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const first = 'skills/code-style/tests/results/20261203-072515';
+  const second = 'skills/product-style/tests/results/20261203-072515';
+  // The margin cuts the path's last two characters onto the indented continuation row.
+  const labelRow = `result: ${first.slice(0, -2)}`;
+  const contRow = `   ${first.slice(-2)} ${second}`;
+  const term = new Terminal({ cols: labelRow.length, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const existing = new Set([first, second]);
+  registerFileLinks(term, {
+    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    activate: () => {},
+  });
+  await new Promise((resolve) => term.write([labelRow, contRow].join('\r\n'), resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  const texts = (await links(1)).map((one) => one.text);
+  assert.ok(texts.includes(first), `the split path is joined back whole: ${JSON.stringify(texts)}`);
+  assert.ok((await links(2)).some((one) => one.text === first), 'the continuation row carries the joined path too');
+});
+
 test('an OSC 8 link opens its address in a browser on Command, and its path in its file', async () => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const { term } = lineBuffer('', 24);

@@ -213,9 +213,8 @@ function readLine(term: Terminal, at: number): OutputLine {
   }
 }
 
-function codexLine(term: Terminal, { first, last, text }: OutputLine) {
-  const indent = /^(?:• | {2,})/.exec(text)?.[0];
-  if (!indent) return;
+function lineFragments(term: Terminal, { first, last, text }: OutputLine) {
+  const indent = /^(?:• | {2,})/.exec(text)?.[0] ?? '';
   const content = text.slice(indent.length).trimEnd();
   const leading = leadingFragment.exec(content)?.[0] ?? '';
   const trailing = trailingFragment.exec(content)?.[0] ?? '';
@@ -228,25 +227,24 @@ function codexLine(term: Terminal, { first, last, text }: OutputLine) {
 }
 
 function wrappedCandidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
-  const current = codexLine(term, line);
-  if (!current) return [];
-  type CodexLine = typeof current;
-  // Codex inserts a hard newline and a hanging indent. It can split a token at the right margin
-  // or after a slash or hyphen earlier in the row.
-  const joins = (before: CodexLine, after: CodexLine) => before.trailing && after.leading && after.indent.startsWith('  ') &&
+  const current = lineFragments(term, line);
+  type LineFragments = typeof current;
+  // A hard newline and a hanging indent continue the line above; the first row may be a label with no indent.
+  // A token can split at the right margin or after a slash or hyphen earlier in the row.
+  const joins = (before: LineFragments, after: LineFragments) => before.trailing && after.leading && after.indent.startsWith('  ') &&
     (before.atMargin || /[/\\-]$/.test(before.trailing));
   const lines = [current];
   for (let after = current, length = current.leading.length; after.first > 0 && length <= maxPathLength;) {
-    const before = codexLine(term, readLine(term, after.first - 1));
-    if (!before || !joins(before, after)) break;
+    const before = lineFragments(term, readLine(term, after.first - 1));
+    if (!joins(before, after)) break;
     lines.unshift(before);
     if (!before.wholeFragment) break;
     length += before.leading.length;
     after = before;
   }
   for (let before = current, length = current.trailing.length; length <= maxPathLength;) {
-    const after = codexLine(term, readLine(term, before.last + 1));
-    if (!after || !joins(before, after)) break;
+    const after = lineFragments(term, readLine(term, before.last + 1));
+    if (!joins(before, after)) break;
     lines.push(after);
     if (!after.wholeFragment) break;
     length += after.leading.length;
