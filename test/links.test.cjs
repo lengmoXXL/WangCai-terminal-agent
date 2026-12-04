@@ -90,6 +90,27 @@ test('a wrapped path is one line to the links, and a rewrap while a look is out 
   assert.deepEqual(found[0].range, { start: cellOf(at), end: cellOf(at + link.length - 1) }, 'the link covers the rows the path has now');
 });
 
+test('a path is linked where it is printed, past empty cells and an earlier look-alike', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: async (paths) => Object.fromEntries(paths.filter((one) => one === 'src/main.ts').map((one) => [one, one])),
+    activate: (...location) => clicks.push(location),
+  });
+
+  // `key:` keeps the first one from being a path, and the cursor move leaves eleven empty cells before the second.
+  await new Promise((resolve) => term.write(`key:src/main.ts ab\x1b[30Gsrc/main.ts`, resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  const found = await links(1);
+  assert.deepEqual(found.map((one) => [one.text, one.range]), [['src/main.ts', { start: { x: 30, y: 1 }, end: { x: 40, y: 1 } }]]);
+  found[0].activate({ metaKey: true });
+  assert.deepEqual(clicks, [['src/main.ts', undefined, undefined]]);
+});
+
 test('Codex hard wraps keep the full path and location clickable on each row', async (t) => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const term = new Terminal({ cols: 48, rows: 15, allowProposedApi: true });

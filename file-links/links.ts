@@ -1,4 +1,3 @@
-import { computeLink } from 'xterm-link-provider';
 import type { IBufferCellPosition, IBufferRange, IDecoration, ILink, IMarker, Terminal } from '@xterm/xterm';
 import type { FileClick } from '@lengmoxxl/sdk';
 
@@ -49,7 +48,7 @@ const alone = `(?:${drive}(?!-)(?:${character}*${separator}+)+${character}+|${bu
 
 const source = `(?<![\\w\\-./\\\\~:])(?<link>(?:(?<path>${named})(?:${suffixClause()})|(?<alone>${alone})))`;
 // What a line of output is scanned for, and what a single piece of text is read as.
-const scan = new RegExp(source, 'gu');
+const scan = new RegExp(source, 'u');
 const parse = new RegExp(`^${source}`, 'u');
 // A name that looks like a file even though nothing around it marks it as one: it holds a dot, as
 // `sample.ts` printed on its own does. Whether it exists decides if it becomes a link.
@@ -326,8 +325,8 @@ function wrappedCandidates(term: Terminal, y: number, line: OutputLine): Candida
       const match = useName ? name : path;
       if (match.length <= prefixLength) continue;
       const range = {
-        start: bufferPosition(term, start.first, start.trailingOffset),
-        end: bufferPosition(term, end.first, end.indent.length + match.length - prefixLength - 1, true),
+        start: cellWalker(term, start)(start.trailingOffset),
+        end: cellWalker(term, end)(end.indent.length + match.length - prefixLength - 1, true),
       };
       if (y < range.start.y || y > range.end.y) continue;
       const location = useName ? { path: name } : fileLocation(path);
@@ -337,23 +336,49 @@ function wrappedCandidates(term: Terminal, y: number, line: OutputLine): Candida
   return found.sort((a, b) => b.text.length - a.text.length);
 }
 
-// Match offsets are within an already-read line. Count xterm cells through that UTF-16 offset.
-function bufferPosition(term: Terminal, row: number, offset: number, end = false): IBufferCellPosition {
+// Turns the string offsets of a read line into buffer positions. The cells are walked once, forwards,
+// as the offsets handed to one walker only ever grow.
+function cellWalker(term: Terminal, { first, last }: Pick<OutputLine, 'first' | 'last'>) {
   const buffer = term.buffer.active;
-  let line = buffer.getLine(row)!;
-  for (let length = line.translateToString(true).length; offset >= length; length = line.translateToString(true).length) {
-    offset -= length;
-    line = buffer.getLine(++row)!;
-  }
   const cell = buffer.getNullCell();
-  for (let x = 0; ;) {
-    line.getCell(x, cell);
-    const width = Math.max(1, cell.getWidth());
-    // Cursor positioning can leave empty cells. xterm translates them to spaces.
-    offset -= cell.getChars().length || 1;
-    if (offset < 0) return { x: x + (end ? width : 1), y: row + 1 };
-    x += width;
+  let row = first;
+  let line = buffer.getLine(row)!;
+  let rowStart = 0;
+  let length = line.translateToString(true).length;
+  let x = 0;
+  let read = 0;
+  return (offset: number, end = false): IBufferCellPosition => {
+    while (row < last && rowStart + length <= offset) {
+      rowStart += length;
+      line = buffer.getLine(++row)!;
+      length = line.translateToString(true).length;
+      x = 0;
+      read = 0;
+    }
+    const within = offset - rowStart;
+    for (;;) {
+      line.getCell(x, cell);
+      const width = Math.max(1, cell.getWidth());
+      // Cursor positioning can leave empty cells, which xterm reads as spaces.
+      const chars = cell.getChars().length || 1;
+      if (read + chars > within) return { x: x + (end ? width : 1), y: row + 1 };
+      read += chars;
+      x += width;
+    }
+  };
+}
+
+// Every match of a regex in a read line, as the text and the cells it covers. The link is the whole
+// match, so its own index is where it sits in the line.
+function scanLine(term: Terminal, line: OutputLine, regex: RegExp) {
+  const position = cellWalker(term, line);
+  const found: Pick<Candidate, 'range' | 'text'>[] = [];
+  for (const match of line.text.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
+    const text = match[0];
+    const start = match.index!;
+    found.push({ text, range: { start: position(start), end: position(start + text.length - 1, true) } });
   }
+  return found;
 }
 
 // Every path the line holds, and every name in it that looks like a file. The plugin answers which
@@ -363,12 +388,11 @@ function bufferPosition(term: Terminal, row: number, offset: number, end = false
 // readings are equally wide. The paths come first, and their order is what breaks that tie.
 function candidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
   const found = [
-    ...computeLink(y, scan, term).map(({ range, text }) => {
+    ...scanLine(term, line, scan).map(({ range, text }) => {
       const location = fileLocation(text);
       return { range, text, path: location?.path ?? text, line: location?.line, column: location?.column };
     }),
-    // The word regex captures nothing, so the link is its whole match.
-    ...computeLink(y, word, term, 0).map(({ range, text }) => ({ range, text, path: text, line: undefined, column: undefined })),
+    ...scanLine(term, line, word).map(({ range, text }) => ({ range, text, path: text, line: undefined, column: undefined })),
   ];
   return [
     ...wrappedCandidates(term, y, line),
