@@ -54,8 +54,7 @@ const parse = new RegExp(`^${source}`, 'u');
 // `sample.ts` printed on its own does. Whether it exists decides if it becomes a link.
 const word = new RegExp(String.raw`(?<![\w.\\/~:-])[\p{L}\p{N}._-]*\.[\p{L}\p{N}._-]+`, 'u');
 const fragmentCharacter = `(?:${character}|${separator}|[:#])`;
-const leadingFragment = new RegExp(`^${fragmentCharacter}+`, 'u');
-const trailingFragment = new RegExp(`(?<!${fragmentCharacter})${fragmentCharacter}+$`, 'u');
+const fragmentRun = new RegExp(`${fragmentCharacter}+`, 'u');
 
 /** What the text points at, or nothing when it is not a location. */
 export function fileLocation(text: string): FileLocation | undefined {
@@ -96,6 +95,10 @@ const maxPaths = 10;
 const cacheTtl = 10_000;
 /** The longest path worth resolving. */
 const maxPathLength = 1024;
+/** The most rows one joined path may span. */
+const maxChainLines = 8;
+/** The most fragments one line's search may look up, so a page of prose cannot spend the machine. */
+const maxNodes = 128;
 
 interface LinkTargets {
   /** Which of these paths exist, and the absolute path each one resolves to. */
@@ -195,24 +198,54 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
   const pending = new Map<string, Promise<Record<string, string>>>();
   let knownUntil = 0;
 
+  const memo = <T,>(known: Map<string, T>, pending: Map<string, Promise<T>>, key: string, produce: () => Promise<T>): Promise<T> => {
+    const remembered = known.get(key);
+    if (remembered !== undefined) return Promise.resolve(remembered);
+    let lookup = pending.get(key);
+    if (!lookup) {
+      lookup = produce()
+        .then(value => { known.set(key, value); return value; })
+        .finally(() => pending.delete(key));
+      pending.set(key, lookup);
+    }
+    return lookup;
+  };
+
+  // The joined paths of a window of rows, cached by what the window says, so hovering each row of a
+  // wrap looks the window up once.
+  const wrappedKnown = new Map<string, Candidate[]>();
+  const wrappedPending = new Map<string, Promise<Candidate[]>>();
+  const wrappedLookup = (y: number) => {
+    const lines = windowLines(term, y);
+    const key = JSON.stringify([y, ...lines.map(line => line.text)]);
+    return memo(wrappedKnown, wrappedPending, key, () => wrappedCandidates(lines, y, targets.resolve).catch((): Candidate[] => []));
+  };
+
   const provider = term.registerLinkProvider({
     provideLinks(y, callback) {
       const line = readLine(term, y - 1);
-      const found = candidates(term, y, line);
+      const found = scanCandidates(term, line);
       const paths = [...new Set(found.map(candidate => candidate.path))]
         .filter(path => path.length <= maxPathLength)
         .slice(0, maxPaths);
-      if (!paths.length) return callback([]);
-      const key = JSON.stringify([line.text, ...paths]);
       if (Date.now() > knownUntil) {
         known.clear();
+        wrappedKnown.clear();
         knownUntil = Date.now() + cacheTtl;
       }
-      const answer = (matches: Candidate[], resolved: Record<string, string>) => {
-        const existing = matches.filter(candidate => Object.hasOwn(resolved, candidate.path));
-        callback(existing
-          .filter((candidate, at) => !existing.some((other, index) => index < at && holds(other.range, candidate.range)))
+      const key = JSON.stringify([line.text, ...paths]);
+      const lookup = paths.length
+        ? memo(known, pending, key, () => targets.resolve(paths).catch((): Record<string, string> => ({})))
+        : Promise.resolve<Record<string, string>>({});
+      void Promise.all([lookup, wrappedLookup(y)]).then(([resolved, wrapped]) => {
+        // Read positions again in case xterm reflowed the line during the lookup.
+        const current = readLine(term, y - 1);
+        const fresh = current.text === line.text ? scanCandidates(term, current) : [];
+        const all = [...wrapped, ...fresh.filter(candidate => Object.hasOwn(resolved, candidate.path))];
+        callback(all
+          .filter((candidate, at) => !all.some((other, index) => index < at && holds(other.range, candidate.range)))
           .map(candidate => {
+            const abs = candidate.abs ?? resolved[candidate.path];
             const link: ILink = {
               range: candidate.range,
               text: candidate.text,
@@ -220,29 +253,11 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
               hover: () => { hovered = link; refresh(); },
               leave: () => { if (hovered === link) { hovered = undefined; refresh(); } },
               activate: (event: MouseEvent) => {
-                if (event.metaKey) targets.activate(resolved[candidate.path], candidate.line, candidate.column);
+                if (event.metaKey) targets.activate(abs, candidate.line, candidate.column);
               },
             };
             return link;
           }));
-      };
-      const remembered = known.get(key);
-      if (remembered) return answer(found, remembered);
-      let lookup = pending.get(key);
-      if (!lookup) {
-        lookup = targets.resolve(paths)
-          .then(resolved => {
-            known.set(key, resolved);
-            return resolved;
-          })
-          .catch((): Record<string, string> => ({}))
-          .finally(() => pending.delete(key));
-        pending.set(key, lookup);
-      }
-      void lookup.then(resolved => {
-        // Read positions again in case xterm reflowed the line during the lookup.
-        const current = readLine(term, y - 1);
-        answer(current.text === line.text ? candidates(term, y, current) : [], resolved);
       });
     },
   });
@@ -252,7 +267,7 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
   };
 }
 
-type Candidate = FileLocation & { range: IBufferRange; text: string };
+type Candidate = FileLocation & { range: IBufferRange; text: string; abs?: string };
 type OutputLine = { first: number; last: number; text: string };
 
 // Read one output line, including any extra rows from xterm's own wrapping.
@@ -271,70 +286,66 @@ function readLine(term: Terminal, at: number): OutputLine {
   }
 }
 
-function lineFragments(term: Terminal, { first, last, text }: OutputLine) {
-  const indent = /^(?:• | {2,})/.exec(text)?.[0] ?? '';
-  const content = text.slice(indent.length).trimEnd();
-  const leading = leadingFragment.exec(content)?.[0] ?? '';
-  const trailing = trailingFragment.exec(content)?.[0] ?? '';
-  return {
-    first, last, indent, leading, trailing,
-    wholeFragment: leading.length === content.length,
-    trailingOffset: indent.length + content.length - trailing.length,
-    atMargin: Boolean(term.buffer.active.getLine(last)?.translateToString(true, Math.max(0, term.cols - 2)).trim()),
-  };
+type FragmentLine = OutputLine & { fragments: Pick<Candidate, 'range' | 'text'>[] };
+type Chain = { items: [number, number][]; abs: string };
+
+// The rows around the one being read, each cut into the runs of path characters it holds. A row of
+// several columns holds several runs, and a path the printer split may continue in any of them.
+function windowLines(term: Terminal, y: number): FragmentLine[] {
+  const seen = new Set<number>();
+  const lines: FragmentLine[] = [];
+  for (let at = Math.max(0, y - maxChainLines); at < y + maxChainLines; at++) {
+    if (!term.buffer.active.getLine(at)) continue;
+    const line = readLine(term, at);
+    if (seen.has(line.first)) continue;
+    seen.add(line.first);
+    lines.push({ ...line, fragments: scanLine(term, line, fragmentRun) });
+  }
+  return lines;
 }
 
-function wrappedCandidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
-  const current = lineFragments(term, line);
-  type LineFragments = typeof current;
-  // A hard newline and a hanging indent continue the line above; the first row may be a label with no indent.
-  // A token can split at the right margin or after a slash or hyphen earlier in the row.
-  const joins = (before: LineFragments, after: LineFragments) => before.trailing && after.leading && after.indent.startsWith('  ') &&
-    (before.atMargin || /[/\\-]$/.test(before.trailing));
-  const lines = [current];
-  for (let after = current, length = current.leading.length; after.first > 0 && length <= maxPathLength;) {
-    const before = lineFragments(term, readLine(term, after.first - 1));
-    if (!joins(before, after)) break;
-    lines.unshift(before);
-    if (!before.wholeFragment) break;
-    length += before.leading.length;
-    after = before;
-  }
-  for (let before = current, length = current.trailing.length; length <= maxPathLength;) {
-    const after = lineFragments(term, readLine(term, before.last + 1));
-    if (!joins(before, after)) break;
-    lines.push(after);
-    if (!after.wholeFragment) break;
-    length += after.leading.length;
-    before = after;
-  }
-
+// Join the fragment lists by depth-first search: a node appends one more row's fragment to the path
+// so far, and every node is looked up on the machine. The search goes as deep as it can, so the
+// deepest reading that exists wins; backtracking marks the fragments that reading claimed, and the
+// searches that follow skip them instead of trying them again.
+async function wrappedCandidates(lines: FragmentLine[], y: number, resolve: LinkTargets['resolve']): Promise<Candidate[]> {
+  const consumed = lines.map(line => line.fragments.map(() => false));
   const found: Candidate[] = [];
-  for (let index = 0; index < lines.length - 1; index++) {
-    const start = lines[index];
-    if (start.first > current.first) break;
-    let text = start.trailing;
-    for (let next = index + 1; next < lines.length; next++) {
-      const previous = lines[next - 1];
-      if (previous !== start && !previous.wholeFragment) break;
-      const end = lines[next];
-      const prefixLength = text.length;
-      text += end.leading;
-      if (text.length > maxPathLength) break;
-      if (end.last < current.first) continue;
-      const path = parse.exec(text)?.[0] ?? '';
-      const wordMatch = word.exec(text);
-      const name = wordMatch?.index === 0 ? wordMatch[0] : '';
-      const useName = name.length > path.length;
-      const match = useName ? name : path;
-      if (match.length <= prefixLength) continue;
-      const range = {
-        start: cellWalker(term, start)(start.trailingOffset),
-        end: cellWalker(term, end)(end.indent.length + match.length - prefixLength - 1, true),
-      };
+  let budget = maxNodes;
+  const pathOf = (text: string) => fileLocation(text)?.path ?? text;
+  const search = async (li: number, text: string, items: Chain['items'], abs: string | undefined): Promise<Chain | undefined> => {
+    let best: Chain | undefined = abs !== undefined && items.length > 1 ? { items, abs } : undefined;
+    if (best) for (const [l, f] of items) consumed[l][f] = true;
+    const next = lines[li + 1];
+    if (!next || items.length >= maxChainLines || budget <= 0) return best;
+    const kids = next.fragments
+      .map((fragment, fi) => ({ fi, text: text + fragment.text }))
+      .filter(kid => !consumed[li + 1][kid.fi] && kid.text.length <= maxPathLength);
+    if (!kids.length) return best;
+    budget -= kids.length;
+    const answered = await resolve([...new Set(kids.map(kid => pathOf(kid.text)))]);
+    for (const kid of kids) {
+      if (consumed[li + 1][kid.fi]) continue;
+      const deeper = await search(li + 1, kid.text, [...items, [li + 1, kid.fi]], answered[pathOf(kid.text)]);
+      if (deeper && (!best || deeper.items.length > best.items.length)) best = deeper;
+    }
+    return best;
+  };
+  for (let li = 0; li < lines.length; li++) {
+    for (let fi = 0; fi < lines[li].fragments.length; fi++) {
+      if (consumed[li][fi] || budget <= 0) continue;
+      const fragment = lines[li].fragments[fi];
+      // A search starts at a run that reads as a path, or one a separator left open at the cut.
+      if (!parse.test(fragment.text) && !/[\\/]$/.test(fragment.text)) continue;
+      const best = await search(li, fragment.text, [[li, fi]], undefined);
+      if (!best) continue;
+      const [first, firstFi] = best.items[0];
+      const [last, lastFi] = best.items[best.items.length - 1];
+      const range = { start: lines[first].fragments[firstFi].range.start, end: lines[last].fragments[lastFi].range.end };
       if (y < range.start.y || y > range.end.y) continue;
-      const location = useName ? { path: name } : fileLocation(path);
-      found.push({ range, text: match, ...(location ?? { path: match }) });
+      const text = best.items.map(([l, f]) => lines[l].fragments[f].text).join('');
+      const location = fileLocation(text);
+      found.push({ range, text, path: location?.path ?? text, line: location?.line, column: location?.column, abs: best.abs });
     }
   }
   return found.sort((a, b) => b.text.length - a.text.length);
@@ -390,7 +401,7 @@ function scanLine(term: Terminal, line: OutputLine, regex: RegExp) {
 // readings of one name can share cells and disagree in width — the build-name rule reads `INSTALL`
 // inside `INSTALL.md` — so the wider reading is the one the line printed, and a path leads where two
 // readings are equally wide. The paths come first, and their order is what breaks that tie.
-function candidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
+function scanCandidates(term: Terminal, line: OutputLine): Candidate[] {
   const found = [
     ...scanLine(term, line, scan).map(({ range, text }) => {
       const location = fileLocation(text);
@@ -398,11 +409,8 @@ function candidates(term: Terminal, y: number, line: OutputLine): Candidate[] {
     }),
     ...scanLine(term, line, word).map(({ range, text }) => ({ range, text, path: text, line: undefined, column: undefined })),
   ];
-  return [
-    ...wrappedCandidates(term, y, line),
-    ...found.filter((candidate, at) => !found.some((other, index) =>
-      holds(other.range, candidate.range) && (!holds(candidate.range, other.range) || index < at))),
-  ];
+  return found.filter((candidate, at) => !found.some((other, index) =>
+    holds(other.range, candidate.range) && (!holds(candidate.range, other.range) || index < at)));
 }
 
 // Whether a point sits at or before another, so ranges can be compared cell by cell.

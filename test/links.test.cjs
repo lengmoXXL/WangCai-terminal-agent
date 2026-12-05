@@ -191,6 +191,51 @@ test('a path a label row splits at the margin is joined back from its indented c
   assert.ok((await links(2)).some((one) => one.text === first), 'the continuation row carries the joined path too');
 });
 
+test('paths a listing splits across columns are joined back per column', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const existing = new Set(['src/foo/bar.ts', 'lib/bar/index.ts']);
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    activate: (...location) => clicks.push(location),
+  });
+  await new Promise((resolve) => term.write(['src/foo/ba   lib/bar/in', 'r.ts         dex.ts'].join('\r\n'), resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  for (const row of [1, 2]) {
+    const found = await links(row);
+    assert.deepEqual(found.map((one) => one.text).sort(), ['lib/bar/index.ts', 'src/foo/bar.ts'], `row ${row} carries both columns`);
+  }
+  const found = await links(1);
+  const left = found.find((one) => one.text === 'src/foo/bar.ts');
+  const right = found.find((one) => one.text === 'lib/bar/index.ts');
+  assert.deepEqual(left.range, { start: { x: 1, y: 1 }, end: { x: 4, y: 2 } }, 'the left column links its own cells');
+  assert.deepEqual(right.range, { start: { x: 14, y: 1 }, end: { x: 19, y: 2 } }, 'the right column links its own cells');
+  left.activate({ metaKey: true });
+  right.activate({ metaKey: true });
+  assert.deepEqual(clicks, [['src/foo/bar.ts', undefined, undefined], ['lib/bar/index.ts', undefined, undefined]]);
+});
+
+test('the deepest reading of a wrapped path wins over a shorter one that also exists', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const existing = new Set(['src/foo', 'src/foo/bar.ts']);
+  registerFileLinks(term, {
+    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    activate: () => {},
+  });
+  await new Promise((resolve) => term.write(['src/foo', '/bar.ts'].join('\r\n'), resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  assert.deepEqual((await links(1)).map((one) => one.text), ['src/foo/bar.ts'], 'the longer reading is the link, not the directory');
+  assert.deepEqual((await links(2)).map((one) => one.text), ['src/foo/bar.ts']);
+});
+
 test('an OSC 8 link opens its address in a browser on Command, and its path in its file', async () => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const { term } = lineBuffer('', 24);
