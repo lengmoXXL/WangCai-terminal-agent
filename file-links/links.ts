@@ -3,33 +3,10 @@ import type { FileClick } from '@lengmoxxl/sdk';
 
 type FileLocation = Pick<FileClick, 'path' | 'line' | 'column'>;
 
-// The line and column shapes an editor, a compiler and a stack trace print, taken from VS Code's
-// terminal link parsing (MIT, Copyright (c) Microsoft Corporation), see
-// src/vs/workbench/contrib/terminalContrib/links/browser/terminalLinkParsing.ts. A quote stands in
-// for a bracket, and every shape may end the line. The clauses number their groups, so the first
-// one that matched holds the line and column.
-function suffixClause() {
-  let row = 0;
-  let column = 0;
-  let rowEnd = 0;
-  let columnEnd = 0;
-  const r = () => `(?<row${row++}>\\d+)`;
-  const c = () => `(?<column${column++}>\\d+)`;
-  const re = () => `(?<rowEnd${rowEnd++}>\\d+)`;
-  const ce = () => `(?<columnEnd${columnEnd++}>\\d+)`;
-  return [
-    // a.ts:12, a.ts:12:3, a.ts:12-14.16, a.ts.12, a.ts#12, a.ts 12, "a.ts",12
-    `(?::|#| |['"],|, )${r()}([:.]${c()}(?:-(?:${re()}\\.)?${ce()})?)?`,
-    // "a.ts", line 12, column 3 / "a.ts" on line 12 / "a.ts" lines 12-14, characters 3-5
-    `['"]?(?:,? |: ?| on )lines? ${r()}(?:-${re()})?(?:,? (?:col(?:umn)?|characters?) ${c()}(?:-${ce()})?)?`,
-    // a.ts(12), a.ts(12,3), a.ts(12:3), a.ts: (12)
-    `:? ?[[(]${r()}(?:(?:, ?|:)${c()})?[)\\]]`,
-  ]
-    .join('|')
-    // VS Code allows a non-breaking space wherever the clauses above allow a space.
-    .replace(/ /g, `[${'\u00A0'} ]`);
-}
-
+// The line suffix is one standard form: `:34`, or a range `:334-234` whose end is consumed but not
+// kept — only the start line is recorded.
+const lineSuffix = `:(?<line>\\d+)(?:-\\d+)?`;
+const suffix = `(?:${lineSuffix})?`;
 // A path character: a letter, a mark or a digit of any alphabet, and the punctuation a path
 // holds. Nothing else, so a space, a bracket or a separator closes a part of the path, and the
 // punctuation printed around one stays outside it. A candidate wider than the path is one the
@@ -40,21 +17,23 @@ const dotOrSeparator = String.raw`[.\\/]`;
 const rest = `(?:${character}|${separator})*`;
 const drive = String.raw`(?:file:\/\/\/?|[A-Za-z]:)?`;
 const build = String.raw`[A-Z][A-Z\d_-]+|Makefile|Dockerfile|Justfile|Gemfile`;
-// A path that a line and column follows: it holds a dot or a separator, or it is quoted.
+// A path that a line follows: it holds a dot or a separator, or it is quoted.
 const named = `(?:["'][^"']+["']|${drive}(?!-)(?:${character}*(?:${dotOrSeparator}${rest})|(?:${build})))`;
 // A path on its own: it holds a separator, or it is a quoted name with a dot in it, or a name a
 // build tool prints on its own.
 const alone = `(?:${drive}(?!-)(?:${character}*${separator}+)+${character}+|${build}|"[^"]*${dotOrSeparator}[^"]*"|'[^']*${dotOrSeparator}[^']*')`;
 
-const source = `(?<![\\w\\-./\\\\~:])(?<link>(?:(?<path>${named})(?:${suffixClause()})|(?<alone>${alone})))`;
+const source = `(?<![\\w\\-./\\\\~:])(?<link>(?:(?<path>${named})${suffix}|(?<alone>${alone})))`;
 // What a line of output is scanned for, and what a single piece of text is read as.
 const scan = new RegExp(source, 'u');
 const parse = new RegExp(`^${source}`, 'u');
+const fileTail = new RegExp(`${lineSuffix}$`, 'u');
 // A name that looks like a file even though nothing around it marks it as one: it holds a dot, as
 // `sample.ts` printed on its own does. Whether it exists decides if it becomes a link.
 const word = new RegExp(String.raw`(?<![\w.\\/~:-])[\p{L}\p{N}._-]*\.[\p{L}\p{N}._-]+`, 'u');
 const fragmentCharacter = `(?:${character}|${separator}|[:#])`;
 const fragmentRun = new RegExp(`${fragmentCharacter}+`, 'u');
+const pathCell = new RegExp(`^${fragmentCharacter}+$`, 'u');
 
 /** What the text points at, or nothing when it is not a location. */
 export function fileLocation(text: string): FileLocation | undefined {
@@ -62,11 +41,10 @@ export function fileLocation(text: string): FileLocation | undefined {
     // A URL escapes the spaces a plain path cannot hold, so it is read as a path of its own.
     try {
       const pathname = decodeURIComponent(new URL(text).pathname);
-      const suffix = /:(\d+)(?::(\d+))?$/.exec(pathname);
+      const tail = fileTail.exec(pathname);
       return {
-        path: suffix ? pathname.slice(0, -suffix[0].length) : pathname,
-        line: suffix ? Number(suffix[1]) : undefined,
-        column: suffix?.[2] ? Number(suffix[2]) : undefined,
+        path: tail ? pathname.slice(0, -tail[0].length) : pathname,
+        line: tail ? Number(tail.groups!.line) : undefined,
       };
     } catch { return; }
   }
@@ -74,19 +52,8 @@ export function fileLocation(text: string): FileLocation | undefined {
   if (!groups) return;
   return {
     path: (groups.path ?? groups.alone).replace(/^["']|["']$/g, ''),
-    line: firstGroup(groups, 'row'),
-    column: firstGroup(groups, 'column'),
+    line: groups.line ? Number(groups.line) : undefined,
   };
-}
-
-function firstGroup(groups: Record<string, string | undefined>, kind: string) {
-  // One clause matches at most, so at most one index of a kind is set; the indices a pattern never
-  // declared are missing from the groups object, which is what ends the scan.
-  for (let i = 0; `${kind}${i}` in groups; i++) {
-    const value = groups[`${kind}${i}`];
-    if (value) return Number(value);
-  }
-  return undefined;
 }
 
 /** The most paths one line may hand to the plugin, as VS Code limits them as well. */
@@ -113,7 +80,8 @@ interface LinkTargets {
 const wave = (color = '#ffffff') =>
   `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='6' height='3'><path d='M0 2 Q1.5 0.5 3 2 T6 2' fill='none' stroke='${color}' stroke-width='1'/></svg>`)}")`;
 
-// One decoration per run of non-blank cells, so blank cells stay unmarked. Decorations anchor to buffer lines
+// One decoration per run of path characters, so blank cells and the punctuation printed around a
+// path (table borders, a label column) stay unmarked. Decorations anchor to buffer lines
 // and follow scroll and resize on their own, whichever renderer draws the terminal.
 function wavyUnderline(term: Terminal) {
   let marked: { marker: IMarker; decoration: IDecoration }[] = [];
@@ -139,11 +107,11 @@ function wavyUnderline(term: Terminal) {
       const to = y === range.end.y ? range.end.x - 1 : term.cols - 1;
       let run = -1;
       for (let x = from; x <= to; x++) {
-        const blank = !(line.getCell(x)?.getChars() ?? '').trim();
-        if (!blank && run < 0) run = x;
-        if (run < 0 || (!blank && x !== to)) continue;
+        const outside = !pathCell.test(line.getCell(x)?.getChars() ?? '');
+        if (!outside && run < 0) run = x;
+        if (run < 0 || (!outside && x !== to)) continue;
         const start = run;
-        const width = (blank ? x : x + 1) - start;
+        const width = (outside ? x : x + 1) - start;
         const text = line.translateToString(false, start, start + width);
         const marker = term.registerMarker(y - 1 - cursorLine);
         const decoration = term.registerDecoration({ marker, x: start, width, height: 1 });

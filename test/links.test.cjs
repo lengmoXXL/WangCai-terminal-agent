@@ -45,8 +45,8 @@ function lineBuffer(text, cols) {
 test('a wrapped path is one line to the links, and a rewrap while a look is out is read off the rows it has now', async () => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const path = '/home/user/projects/deep/inside/tree/file.ts';
-  const printed = `open ${path}:12:3 here`;
-  const link = `${path}:12:3`;
+  const printed = `open ${path}:12 here`;
+  const link = `${path}:12`;
 
   const wrapped = lineBuffer(printed, 24);
   let looks = 0;
@@ -134,12 +134,12 @@ test('Codex hard wraps keep the full path and location clickable on each row', a
   // Codex 0.172.0 at 48 columns, including indentation left by cursor movement.
   await new Promise((resolve) => term.write([
     `\x1b[?1049h•\x1b[3G测试路径 ${first}`,
-    `\x1b[3G${second}:153:7 以及句尾。`,
+    `\x1b[3G${second}:153 以及句尾。`,
     '',
     '  packages/',
     `  ${segment}`,
     `  ${segment}`,
-    `  ${end}:12345:7`,
+    `  ${end}:12345`,
     '',
     '  /missing/',
     `  ${relative}`,
@@ -149,13 +149,13 @@ test('Codex hard wraps keep the full path and location clickable on each row', a
   ].join('\r\n'), resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
   for (const { location, range } of [
-    { location: [path, 153, 7], range: { start: { x: 12, y: 1 }, end: { x: 33, y: 2 } } },
-    { location: [long, 12345, 7], range: { start: { x: 3, y: 4 }, end: { x: 46, y: 7 } } },
+    { location: [path, 153, undefined], range: { start: { x: 12, y: 1 }, end: { x: 31, y: 2 } } },
+    { location: [long, 12345, undefined], range: { start: { x: 3, y: 4 }, end: { x: 44, y: 7 } } },
   ]) {
     for (let row = range.start.y; row <= range.end.y; row++) {
       assert.equal(term.buffer.active.getLine(row - 1).isWrapped, false);
       const [link] = await links(row);
-      assert.equal(link?.text, location.join(':'));
+      assert.equal(link?.text, location.slice(0, 2).join(':'));
       assert.deepEqual(link.range, range);
       link.activate({ metaKey: false });
       link.activate({ metaKey: true });
@@ -369,6 +369,27 @@ test('the wavy line a file link draws skips the blank cells of an indented conti
   const wavy = await marks();
   assert.equal(wavy.map((one) => one.text).join(''), path, 'the wavy covers the path and nothing else');
   assert.equal(wavy[1].x, 3, 'the continuation wavy starts after the indent, not over its blank cells');
+  await page.keyboard.up('Meta');
+}));
+
+test('the wavy line underlines only the path, not the borders of a wrapped table cell', { timeout: 180000 }, () => withHome('wangcai-links-table', lists, async ({ home, open }) => {
+  const { page } = await open();
+  const directory = join(home, ...Array.from({ length: 12 }, (_, at) => `directory-named-${at}-for-wrapping`));
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, 'linked-file.ts');
+  writeFileSync(path, '');
+  await createWorkspace(page);
+  await run(page, 'stty -echo');
+  await runUntilShown(page, `clear; printf '%s\\n' '| abs | ${path} |'`, 'linked-file.ts');
+  const marks = () => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .file-link-wavy`)].map((one) => one.dataset.text), ACTIVE_TERMINAL);
+  const rows = (await drawn(page)).rows;
+  const first = rows.findIndex((row) => row.includes('directory-named-0'));
+  const last = rows.findIndex((row) => row.includes('linked-file.ts'));
+  assert.ok(first >= 0 && last > first, 'the bordered path wraps');
+  await page.keyboard.down('Meta');
+  await until(async () => (await marks()).length > 0, { act: async () => { await hover(page, first, 10); await hover(page, last, 1); } });
+  const texts = await marks();
+  assert.equal(texts.join(''), path, 'the wavy covers the path and nothing else');
   await page.keyboard.up('Meta');
 }));
 
