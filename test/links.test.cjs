@@ -42,26 +42,51 @@ function lineBuffer(text, cols) {
   };
 }
 
-test('a wrapped path is one line to the links, and a rewrap while a look is out is read off the rows it has now', async () => {
+// What a machine answers about a path: the paths that exist, which of them are directories, and a name some
+// file or directory starts with.
+const machine = (existing, directories = new Set()) => async (paths) => Object.fromEntries(paths
+  .map((one) => [one, existing.has(one)
+    ? { path: one, file: !directories.has(one) }
+    : [...existing].some((held) => held.startsWith(one)) ? { path: one, file: false } : undefined])
+  .filter(([, answer]) => answer));
+
+// The point one character of a printed line sits at, once the rows are cut at so many columns.
+const cellOf = (character, cols) => ({ x: (character % cols) + 1, y: Math.floor(character / cols) + 1 });
+
+// Answer every look a search makes, as each one asks for the next row of the path.
+const settle = async (waits) => {
+  for (let round = 0; round < 20; round++) {
+    while (waits.length) waits.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+test('a path the rows below carry on is one link from the row it starts on, and a rewrap while a look is out drops it', async () => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const path = '/home/user/projects/deep/inside/tree/file.ts';
   const printed = `open ${path}:12 here`;
   const link = `${path}:12`;
+  const at = printed.indexOf(link);
 
   const wrapped = lineBuffer(printed, 24);
   let looks = 0;
   const clicks = [];
   const handle = registerFileLinks(wrapped.term, {
-    resolve: async (paths) => { looks++; return Object.fromEntries(paths.map((one) => [one, one])); },
+    resolve: (paths) => { looks++; return machine(new Set([path]))(paths); },
     activate: (one) => clicks.push(one),
   });
-  for (const row of [1, 2, 3]) {
-    const found = await wrapped.links(row);
-    assert.deepEqual(found.map((one) => one.text), [link], `row ${row} of the wrapped path is a link`);
-  }
-  assert.equal(looks, 1, 'the wrapped line is looked at once, however many rows it covers');
+  const found = await wrapped.links(1);
+  assert.deepEqual(found.map((one) => one.text), [link]);
+  assert.deepEqual(found[0].range, { start: cellOf(at, 24), end: cellOf(at + link.length - 1, 24) }, 'the link covers the rows the path has');
+  assert.deepEqual(await wrapped.links(2), [], 'a row the path continues on is not a link of its own');
+  assert.deepEqual(await wrapped.links(3), []);
+
+  const before = looks;
+  assert.deepEqual((await wrapped.links(1)).map((one) => one.text), [link]);
+  assert.equal(looks, before, 'a row hovered again is answered from what was kept');
+
   // The click opens the path once it holds Command: on its own it opens nothing.
-  const [first] = await wrapped.links(2);
+  const [first] = await wrapped.links(1);
   first.activate({ metaKey: false });
   assert.deepEqual(clicks, []);
   first.activate({ metaKey: true });
@@ -71,23 +96,25 @@ test('a wrapped path is one line to the links, and a rewrap while a look is out 
   first.hover();
   handle.setCommand(true);
   assert.deepEqual(first.decorations, { underline: false, pointerCursor: true }, 'the key turns the pointer to a hand over the link');
-  assert.deepEqual((await wrapped.links(2))[0].decorations, { underline: false, pointerCursor: true }, 'and a line read while it is held');
+  assert.deepEqual((await wrapped.links(1))[0].decorations, { underline: false, pointerCursor: true }, 'and a line read while it is held');
   handle.setCommand(false);
   assert.deepEqual(first.decorations, { underline: false, pointerCursor: false }, 'releasing it hides the link again');
 
   // The look is answered a resize late, which is what a slow machine makes of the same line.
   const second = lineBuffer(printed, 24);
-  let release;
-  registerFileLinks(second.term, { resolve: () => new Promise((resolve) => { release = resolve; }), activate: () => {} });
-  const answered = second.links(2);
+  const waits = [];
+  registerFileLinks(second.term, {
+    resolve: (paths) => new Promise((resolve) => { waits.push(() => resolve(machine(new Set([path]))(paths))); }),
+    activate: () => {},
+  });
+  const late = second.links(1);
   second.resize(16);
-  release({ [path]: path });
-  const found = await answered;
-  const at = printed.indexOf(link);
-  // Where a character of the printed line lands once the rows are cut at 16 columns.
-  const cellOf = (character) => ({ x: (character % 16) + 1, y: Math.floor(character / 16) + 1 });
-  assert.deepEqual(found.map((one) => one.text), [link], 'the line is still a link once the rows have been cut again');
-  assert.deepEqual(found[0].range, { start: cellOf(at), end: cellOf(at + link.length - 1) }, 'the link covers the rows the path has now');
+  await settle(waits);
+  assert.deepEqual(await late, [], 'an answer read off rows that are gone is not a link');
+  const now = second.links(1);
+  await settle(waits);
+  assert.deepEqual((await now).map((one) => one.text), [link], 'and the rows it has now are read again');
+  assert.deepEqual((await now)[0].range, { start: cellOf(at, 16), end: cellOf(at + link.length - 1, 16) });
 });
 
 test('a path is linked where it is printed, past empty cells and an earlier look-alike', async (t) => {
@@ -98,11 +125,11 @@ test('a path is linked where it is printed, past empty cells and an earlier look
   term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
   const clicks = [];
   registerFileLinks(term, {
-    resolve: async (paths) => Object.fromEntries(paths.filter((one) => one === 'src/main.ts').map((one) => [one, one])),
+    resolve: machine(new Set(['src/main.ts'])),
     activate: (...location) => clicks.push(location),
   });
 
-  // `key:` keeps the first one from being a path, and the cursor move leaves eleven empty cells before the second.
+  // `key:` makes the first one an address rather than a path, and the cursor move leaves eleven empty cells before the second.
   await new Promise((resolve) => term.write(`key:src/main.ts ab\x1b[30Gsrc/main.ts`, resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
   const found = await links(1);
@@ -111,7 +138,7 @@ test('a path is linked where it is printed, past empty cells and an earlier look
   assert.deepEqual(clicks, [['src/main.ts', undefined, undefined]]);
 });
 
-test('Codex hard wraps keep the full path and location clickable on each row', async (t) => {
+test('Codex hard wraps join back from the row a path starts on, and each row links what it holds itself', async (t) => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const term = new Terminal({ cols: 48, rows: 15, allowProposedApi: true });
   t.after(() => term.dispose());
@@ -124,10 +151,9 @@ test('Codex hard wraps keep the full path and location clickable on each row', a
   const segment = 'a'.repeat(46);
   const end = `${'a'.repeat(28)}/实现.ts`;
   const long = `packages/${segment}${segment}${end}`;
-  const existing = new Set([path, long, second, relative]);
   const clicks = [];
   registerFileLinks(term, {
-    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    resolve: machine(new Set([path, long, second, relative])),
     activate: (...location) => clicks.push(location),
   });
 
@@ -148,23 +174,21 @@ test('Codex hard wraps keep the full path and location clickable on each row', a
     `  ${relative}`,
   ].join('\r\n'), resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
-  for (const { location, range } of [
-    { location: [path, 153, undefined], range: { start: { x: 12, y: 1 }, end: { x: 31, y: 2 } } },
-    { location: [long, 12345, undefined], range: { start: { x: 3, y: 4 }, end: { x: 44, y: 7 } } },
+  for (const { row, location, range } of [
+    { row: 1, location: [path, 153, undefined], range: { start: { x: 12, y: 1 }, end: { x: 31, y: 2 } } },
+    { row: 4, location: [long, 12345, undefined], range: { start: { x: 3, y: 4 }, end: { x: 44, y: 7 } } },
   ]) {
-    for (let row = range.start.y; row <= range.end.y; row++) {
-      assert.equal(term.buffer.active.getLine(row - 1).isWrapped, false);
-      const [link] = await links(row);
-      assert.equal(link?.text, location.slice(0, 2).join(':'));
-      assert.deepEqual(link.range, range);
-      link.activate({ metaKey: false });
-      link.activate({ metaKey: true });
-      assert.deepEqual(clicks.splice(0), [location]);
-    }
+    assert.equal(term.buffer.active.getLine(row - 1).isWrapped, false);
+    const [link] = await links(row);
+    assert.equal(link?.text, location.slice(0, 2).join(':'));
+    assert.deepEqual(link.range, range);
+    link.activate({ metaKey: false });
+    link.activate({ metaKey: true });
+    assert.deepEqual(clicks.splice(0), [location]);
   }
-  assert.deepEqual(await links(9), []);
+  assert.deepEqual((await links(2)).map((one) => one.text), [`${second}:153`], 'the row that holds a path of its own links that');
+  for (const row of [3, 5, 6, 7, 9, 11]) assert.deepEqual(await links(row), [], `row ${row} carries no path of its own`);
   assert.equal((await links(10))[0].text, relative);
-  assert.deepEqual(await links(11), []);
   assert.equal((await links(13))[0].text, relative);
 });
 
@@ -179,16 +203,14 @@ test('a path a label row splits at the margin is joined back from its indented c
   t.after(() => term.dispose());
   let provider;
   term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
-  const existing = new Set([first, second]);
   registerFileLinks(term, {
-    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    resolve: machine(new Set([first, second])),
     activate: () => {},
   });
   await new Promise((resolve) => term.write([labelRow, contRow].join('\r\n'), resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
-  const texts = (await links(1)).map((one) => one.text);
-  assert.ok(texts.includes(first), `the split path is joined back whole: ${JSON.stringify(texts)}`);
-  assert.ok((await links(2)).some((one) => one.text === first), 'the continuation row carries the joined path too');
+  assert.deepEqual((await links(1)).map((one) => one.text), [first], 'the split path is joined back whole');
+  assert.deepEqual((await links(2)).map((one) => one.text), [second], 'the continuation row links the path it holds itself');
 });
 
 test('paths a listing splits across columns are joined back per column', async (t) => {
@@ -197,19 +219,16 @@ test('paths a listing splits across columns are joined back per column', async (
   t.after(() => term.dispose());
   let provider;
   term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
-  const existing = new Set(['src/foo/bar.ts', 'lib/bar/index.ts']);
   const clicks = [];
   registerFileLinks(term, {
-    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    resolve: machine(new Set(['src/foo/bar.ts', 'lib/bar/index.ts'])),
     activate: (...location) => clicks.push(location),
   });
   await new Promise((resolve) => term.write(['src/foo/ba   lib/bar/in', 'r.ts         dex.ts'].join('\r\n'), resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
-  for (const row of [1, 2]) {
-    const found = await links(row);
-    assert.deepEqual(found.map((one) => one.text).sort(), ['lib/bar/index.ts', 'src/foo/bar.ts'], `row ${row} carries both columns`);
-  }
   const found = await links(1);
+  assert.deepEqual(found.map((one) => one.text).sort(), ['lib/bar/index.ts', 'src/foo/bar.ts'], 'the row both columns start on carries both');
+  assert.deepEqual(await links(2), [], 'the row that carries the rest of them holds no path of its own');
   const left = found.find((one) => one.text === 'src/foo/bar.ts');
   const right = found.find((one) => one.text === 'lib/bar/index.ts');
   assert.deepEqual(left.range, { start: { x: 1, y: 1 }, end: { x: 4, y: 2 } }, 'the left column links its own cells');
@@ -225,15 +244,14 @@ test('the deepest reading of a wrapped path wins over a shorter one that also ex
   t.after(() => term.dispose());
   let provider;
   term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
-  const existing = new Set(['src/foo', 'src/foo/bar.ts']);
   registerFileLinks(term, {
-    resolve: async (paths) => Object.fromEntries(paths.filter((one) => existing.has(one)).map((one) => [one, one])),
+    resolve: machine(new Set(['src/foo', 'src/foo/bar.ts']), new Set(['src/foo'])),
     activate: () => {},
   });
   await new Promise((resolve) => term.write(['src/foo', '/bar.ts'].join('\r\n'), resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
   assert.deepEqual((await links(1)).map((one) => one.text), ['src/foo/bar.ts'], 'the longer reading is the link, not the directory');
-  assert.deepEqual((await links(2)).map((one) => one.text), ['src/foo/bar.ts']);
+  assert.deepEqual(await links(2), [], 'and the row that carries the rest of it holds no path of its own');
 });
 
 test('an OSC 8 link opens its address in a browser on Command, and its path in its file', async () => {
@@ -317,7 +335,7 @@ const revealed = (page, rows, act) => until(async () => {
   return rows.every((at) => links[at]);
 }, { act });
 
-test('a path the terminal wrapped is one link on every row it covers, and the wrap follows a resize', { timeout: 180000 }, () => withHome('wangcai-links', lists, async ({ home, open }) => {
+test('a path the terminal wrapped is one link from the row it starts on, and the wrap follows a resize', { timeout: 180000 }, () => withHome('wangcai-links', lists, async ({ home, open }) => {
   const { desktop, page } = await open();
   // A path no terminal is wide enough to hold on one row.
   const directory = join(home, ...Array.from({ length: 8 }, (_, at) => `directory-named-${at}-for-wrapping`));
@@ -331,22 +349,22 @@ test('a path the terminal wrapped is one link on every row it covers, and the wr
 
   const wrapped = await printedBlock(page, path);
   assert.ok(wrapped.last > wrapped.first, 'the printed path wraps');
-  // The pointer finds the path as a link on every row the wrap put it on.
-  for (const row of covers(wrapped)) await hover(page, row, 1);
+  // The pointer finds the path as a link on the row it starts on, and on no row below it.
+  await hover(page, wrapped.first, 1);
   assert.deepEqual(await linked(page), [], 'the path stays text while Command is not held');
   await page.keyboard.down('Meta');
-  await revealed(page, covers(wrapped));
-  assert.deepEqual(await linked(page), covers(wrapped), 'Command reveals the link on every row of the path');
+  await revealed(page, covers(wrapped), () => hover(page, wrapped.first, 1));
+  assert.deepEqual(await linked(page), covers(wrapped), 'Command reveals the one link across the rows the path covers');
   assert.equal((await drawn(page)).links.join(''), path, 'the link is the whole path');
+  await hover(page, wrapped.last, 1);
+  assert.deepEqual(await linked(page), [], 'a row the path continues on is not a link of its own');
 
   // A resize rewraps the buffer: the link has to cover the rows the path has now, not the old ones.
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(560, 800));
   await until(async () => (await drawn(page)).rows.filter((row) => row && path.includes(row)).length !== covers(wrapped).length);
   const rewrapped = await printedBlock(page, path);
   assert.notEqual(covers(rewrapped).length, covers(wrapped).length, 'the resize changes how the path wraps');
-  await revealed(page, covers(rewrapped), async () => {
-    for (const row of covers(rewrapped)) await hover(page, row, 1);
-  });
+  await revealed(page, covers(rewrapped), () => hover(page, rewrapped.first, 1));
   assert.deepEqual(await linked(page), covers(rewrapped), 'the resize links the rows the path wraps now');
   assert.equal((await drawn(page)).links.join(''), path, 'after the resize the link is the path and nothing else');
   await page.keyboard.up('Meta');
@@ -355,7 +373,8 @@ test('a path the terminal wrapped is one link on every row it covers, and the wr
 test('the wavy line a file link draws skips the blank cells of an indented continuation', { timeout: 180000 }, () => withHome('wangcai-links-wavy', lists, async ({ home, open }) => {
   const { page } = await open();
   const path = 'skills/code-style/tests/results/20261203-072515';
-  mkdirSync(join(home, path), { recursive: true });
+  mkdirSync(join(home, 'skills/code-style/tests/results'), { recursive: true });
+  writeFileSync(join(home, path), '');
   await createWorkspace(page);
   await run(page, 'stty -echo');
   await run(page, `cd '${home}'`);
@@ -387,7 +406,7 @@ test('the wavy line underlines only the path, not the borders of a wrapped table
   const last = rows.findIndex((row) => row.includes('linked-file.ts'));
   assert.ok(first >= 0 && last > first, 'the bordered path wraps');
   await page.keyboard.down('Meta');
-  await until(async () => (await marks()).length > 0, { act: async () => { await hover(page, first, 10); await hover(page, last, 1); } });
+  await until(async () => (await marks()).length > 0, { act: () => hover(page, first, 10) });
   const texts = await marks();
   assert.equal(texts.join(''), path, 'the wavy covers the path and nothing else');
   await page.keyboard.up('Meta');
@@ -396,7 +415,8 @@ test('the wavy line underlines only the path, not the borders of a wrapped table
 test('the wavy line shows on the alternate screen, where a full-screen program such as the Codex TUI draws', { timeout: 180000 }, () => withHome('wangcai-links-alt', lists, async ({ home, open }) => {
   const { page } = await open();
   const path = 'skills/code-style/tests/results/20261203-072515';
-  mkdirSync(join(home, path), { recursive: true });
+  mkdirSync(join(home, 'skills/code-style/tests/results'), { recursive: true });
+  writeFileSync(join(home, path), '');
   await createWorkspace(page);
   await run(page, 'stty -echo');
   await run(page, `cd '${home}'`);

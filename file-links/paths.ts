@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
-import type { FileClick, Machine, MachineConnection } from '@lengmoxxl/sdk';
+import type { DirectoryEntry, FileClick, Machine, MachineConnection } from '@lengmoxxl/sdk';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
+import type { MachinePath } from '../shared';
 
 /** How long a path stays answered. */
 const resolvedTtl = 10_000;
@@ -13,7 +14,7 @@ interface Host {
 
 /** A request names its session, which the plugin's main realm turns into the machine behind it. */
 export function registerFilePaths(context: MainContext, hostOf: (sessionId: string) => Host | undefined, cwdOf: (sessionId: string) => Promise<string | undefined>) {
-  const resolved = new Map<string, string | undefined>();
+  const resolved = new Map<string, MachinePath | undefined>();
   let resolvedUntil = 0;
   return [
     context.ui.handle('resolve', async ({ sessionId, paths }: { sessionId: string; paths: string[] }) => {
@@ -30,16 +31,33 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
         key: `${host.machine.id}\0${cwd}\0${text}`,
         path: posix.isAbsolute(text) ? posix.resolve(text) : posix.resolve(cwd, text),
       }));
+      const listings = new Map<string, Promise<DirectoryEntry[]>>();
       // One look per path, all of them at once: a remote machine answers a batch in one round trip
       // rather than one per path.
       await Promise.all(wanted.map(async (item) => {
         if (resolved.has(item.key)) return;
-        resolved.set(item.key, (await host.node.fs.stat(item.path)) ? item.path : undefined);
+        const stat = await host.node.fs.stat(item.path);
+        if (stat) {
+          resolved.set(item.key, { path: item.path, file: !stat.isDirectory });
+          return;
+        }
+        // Nothing holds the path itself, so it may still be the start of one: a name a row of output cut
+        // in the middle is answered by the directory it sits in.
+        const parent = posix.dirname(item.path);
+        let entries = listings.get(parent);
+        if (!entries) {
+          entries = host.node.fs.readDirectory(parent).catch(() => []);
+          listings.set(parent, entries);
+        }
+        const base = posix.basename(item.path);
+        resolved.set(item.key, (await entries).some(entry => entry.name.startsWith(base))
+          ? { path: item.path, file: false }
+          : undefined);
       }));
-      const found: Record<string, string> = {};
+      const found: Record<string, MachinePath> = {};
       for (const item of wanted) {
-        const path = resolved.get(item.key);
-        if (path) found[item.text] = path;
+        const answer = resolved.get(item.key);
+        if (answer) found[item.text] = answer;
       }
       return found;
     }),
