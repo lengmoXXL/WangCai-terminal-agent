@@ -42,12 +42,11 @@ function lineBuffer(text, cols) {
   };
 }
 
-// What a machine answers about a path: the paths that exist, which of them are directories, and a name some
-// file or directory starts with.
-const machine = (existing, directories = new Set()) => async (paths) => Object.fromEntries(paths
+// What a machine answers about a path: the paths that exist, and a name some file or directory starts with.
+const machine = (existing) => async (paths) => Object.fromEntries(paths
   .map((one) => [one, existing.has(one)
-    ? { path: one, file: !directories.has(one) }
-    : [...existing].some((held) => held.startsWith(one)) ? { path: one, file: false } : undefined])
+    ? { path: one, exists: true }
+    : [...existing].some((held) => held.startsWith(one)) ? { path: one, exists: false } : undefined])
   .filter(([, answer]) => answer));
 
 // The point one character of a printed line sits at, once the rows are cut at so many columns.
@@ -238,6 +237,47 @@ test('paths a listing splits across columns are joined back per column', async (
   assert.deepEqual(clicks, [['src/foo/bar.ts', undefined, undefined], ['lib/bar/index.ts', undefined, undefined]]);
 });
 
+test('every cell of a markdown table is a link from the row its path starts on', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 80, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const paths = [
+    'packages/alpha/src/components/Button.tsx',
+    'packages/beta/src/hooks/useThing.ts',
+    'packages/gamma/src/components/Other.tsx',
+    'packages/delta/src/hooks/useOther.ts',
+  ];
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: machine(new Set(paths)),
+    activate: (...location) => clicks.push(location),
+  });
+
+  // Two rows of cells, each cell holding a path the column is too narrow for, so every cell takes two rows.
+  const printedRow = (left, right) => `│ ${left.padEnd(23)} │ ${right.padEnd(21)} │`;
+  await new Promise((resolve) => term.write([
+    printedRow('packages/alpha/src/comp', 'packages/beta/src/hoo'),
+    printedRow('onents/Button.tsx', 'ks/useThing.ts'),
+    printedRow('packages/gamma/src/comp', 'packages/delta/src/ho'),
+    printedRow('onents/Other.tsx', 'oks/useOther.ts'),
+  ].join('\r\n'), resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  const first = await links(1);
+  assert.deepEqual(first.map((one) => one.text), [paths[0], paths[1]], 'the first row of cells links both of its columns');
+  assert.deepEqual(first[0].range, { start: { x: 3, y: 1 }, end: { x: 19, y: 2 } }, 'the left column links its own cells');
+  assert.deepEqual(first[1].range, { start: { x: 29, y: 1 }, end: { x: 42, y: 2 } }, 'the right column links its own cells');
+  assert.deepEqual(await links(2), [], 'the row that carries the rest of them holds no path of its own');
+  const second = await links(3);
+  assert.deepEqual(second.map((one) => one.text), [paths[2], paths[3]], 'the second row of cells links both of its columns');
+  assert.deepEqual(second[0].range, { start: { x: 3, y: 3 }, end: { x: 18, y: 4 } });
+  assert.deepEqual(second[1].range, { start: { x: 29, y: 3 }, end: { x: 43, y: 4 } });
+  assert.deepEqual(await links(4), []);
+  for (const link of [...first, ...second]) link.activate({ metaKey: true });
+  assert.deepEqual(clicks, paths.map((path) => [path, undefined, undefined]), 'every cell opens the path it holds');
+});
+
 test('the deepest reading of a wrapped path wins over a shorter one that also exists', async (t) => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
@@ -245,13 +285,33 @@ test('the deepest reading of a wrapped path wins over a shorter one that also ex
   let provider;
   term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
   registerFileLinks(term, {
-    resolve: machine(new Set(['src/foo', 'src/foo/bar.ts']), new Set(['src/foo'])),
+    resolve: machine(new Set(['src/foo', 'src/foo/bar.ts'])),
     activate: () => {},
   });
   await new Promise((resolve) => term.write(['src/foo', '/bar.ts'].join('\r\n'), resolve));
   const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
-  assert.deepEqual((await links(1)).map((one) => one.text), ['src/foo/bar.ts'], 'the longer reading is the link, not the directory');
+  assert.deepEqual((await links(1)).map((one) => one.text), ['src/foo/bar.ts'], 'the longer reading is the link, not the shorter one that also exists');
   assert.deepEqual(await links(2), [], 'and the row that carries the rest of it holds no path of its own');
+});
+
+test('a path the machine holds is a link, and a name that only starts one is not', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: machine(new Set(['configs', 'src/main.ts'])),
+    activate: (...location) => clicks.push(location),
+  });
+  // `conf` only starts `configs`: it is looked up so that a row below can complete it, and it is no link.
+  await new Promise((resolve) => term.write('configs src/main.ts conf\r\n', resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  const found = await links(1);
+  assert.deepEqual(found.map((one) => one.text), ['configs', 'src/main.ts'], 'both paths the machine holds are links');
+  found[0].activate({ metaKey: true });
+  assert.deepEqual(clicks, [['configs', undefined, undefined]]);
 });
 
 test('an OSC 8 link opens its address in a browser on Command, and its path in its file', async () => {

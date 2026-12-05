@@ -38,7 +38,7 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
         if (resolved.has(item.key)) return;
         const stat = await host.node.fs.stat(item.path);
         if (stat) {
-          resolved.set(item.key, { path: item.path, file: !stat.isDirectory });
+          resolved.set(item.key, { path: item.path, exists: true });
           return;
         }
         // Nothing holds the path itself, so it may still be the start of one: a name a row of output cut
@@ -51,7 +51,7 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
         }
         const base = posix.basename(item.path);
         resolved.set(item.key, (await entries).some(entry => entry.name.startsWith(base))
-          ? { path: item.path, file: false }
+          ? { path: item.path, exists: false }
           : undefined);
       }));
       const found: Record<string, MachinePath> = {};

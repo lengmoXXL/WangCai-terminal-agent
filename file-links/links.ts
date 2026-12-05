@@ -156,8 +156,9 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
 
   // A hover reads its own row and the rows below it. Every run of visible characters is read as a path, and a
   // row below may carry the rest of one a printer cut in two: a run is joined onto the path so far for as long
-  // as some file or directory starts with what is joined. The deepest chain that ends in a file is the link,
-  // and a chain only ever starts on the hovered row, so a link shows where it starts and nowhere else.
+  // as some file or directory starts with what is joined. The deepest chain that ends in a path the machine
+  // holds is the link, and a chain only ever starts on the hovered row, so a link shows where it starts and
+  // nowhere else.
   const search = async (y: number, row: Row) => {
     const rows = new Map<number, Row | undefined>([[y - 1, row]]);
     const rowAt = (at: number) => {
@@ -166,7 +167,7 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
     };
 
     const deepen = async (path: string, at: number, parts: Part[], found: MachinePath): Promise<Chain | undefined> => {
-      const best = found.file ? { parts, found } : undefined;
+      const best = found.exists ? { parts, found } : undefined;
       const next = rowAt(at + 1);
       if (!next) return best;
       const kids = next.fragments.flatMap(fragment => {

@@ -13,8 +13,8 @@ export interface Workspace { id: string; machineId: string; sessionId?: string; 
 export const terminalMachineOf = (workspace: Workspace) => workspace.type === 'codex' ? 'local' : workspace.machineId;
 export interface MachineState extends ConnectionState { machineId: string }
 export interface Config { workspaces: Workspace[]; active?: string }
-/** What a printed path is on the machine: the absolute path it resolves to, and whether a file holds it. */
-export interface MachinePath { path: string; file: boolean }
+/** What a printed path is on the machine: the absolute path it resolves to, and whether something holds it. */
+export interface MachinePath { path: string; exists: boolean }
 export interface WangcaiAPI {
   click(sessionId: string, location: Pick<FileClick, 'path' | 'line' | 'column'>): Promise<void>;
   config(): Promise<Config>;
