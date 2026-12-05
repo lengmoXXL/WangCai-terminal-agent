@@ -121,7 +121,13 @@ function wavyUnderline(term: Terminal) {
     for (const { marker, decoration } of marked) { decoration.dispose(); marker.dispose(); }
     marked = [];
   };
+  let shown: string | undefined;
   const show = (range: IBufferRange | undefined) => {
+    // Hover re-fires on every link refresh; rebuilding the same range would dispose the decorations
+    // before a frame renders them, so an unchanged range is left alone.
+    const key = range ? JSON.stringify(range) : undefined;
+    if (key === shown) return;
+    shown = key;
     clear();
     if (!range || !term.element) return;
     const buffer = term.buffer.active;
@@ -215,11 +221,6 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
   // wrap looks the window up once.
   const wrappedKnown = new Map<string, Candidate[]>();
   const wrappedPending = new Map<string, Promise<Candidate[]>>();
-  const wrappedLookup = (y: number) => {
-    const lines = windowLines(term, y);
-    const key = JSON.stringify([y, ...lines.map(line => line.text)]);
-    return memo(wrappedKnown, wrappedPending, key, () => wrappedCandidates(lines, y, targets.resolve).catch((): Candidate[] => []));
-  };
 
   const provider = term.registerLinkProvider({
     provideLinks(y, callback) {
@@ -233,14 +234,7 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
         wrappedKnown.clear();
         knownUntil = Date.now() + cacheTtl;
       }
-      const key = JSON.stringify([line.text, ...paths]);
-      const lookup = paths.length
-        ? memo(known, pending, key, () => targets.resolve(paths).catch((): Record<string, string> => ({})))
-        : Promise.resolve<Record<string, string>>({});
-      void Promise.all([lookup, wrappedLookup(y)]).then(([resolved, wrapped]) => {
-        // Read positions again in case xterm reflowed the line during the lookup.
-        const current = readLine(term, y - 1);
-        const fresh = current.text === line.text ? scanCandidates(term, current) : [];
+      const emit = (resolved: Record<string, string>, wrapped: Candidate[], fresh: Candidate[]) => {
         const all = [...wrapped, ...fresh.filter(candidate => Object.hasOwn(resolved, candidate.path))];
         callback(all
           .filter((candidate, at) => !all.some((other, index) => index < at && holds(other.range, candidate.range)))
@@ -258,6 +252,22 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
             };
             return link;
           }));
+      };
+      const key = JSON.stringify([line.text, ...paths]);
+      const lines = windowLines(term, y);
+      const wrappedKey = JSON.stringify([y, ...lines.map(windowLine => windowLine.text)]);
+      // A cached answer is handed back synchronously: an async gap on every mousemove makes xterm
+      // drop and re-hover the link, which flickers the wavy line away before it renders.
+      if (!paths.length) known.set(key, {});
+      const remembered = known.get(key);
+      const rememberedWrapped = wrappedKnown.get(wrappedKey);
+      if (remembered && rememberedWrapped) return emit(remembered, rememberedWrapped, found);
+      const lookup = memo(known, pending, key, () => targets.resolve(paths).catch((): Record<string, string> => ({})));
+      const wrappedLookup = memo(wrappedKnown, wrappedPending, wrappedKey, () => wrappedCandidates(lines, y, targets.resolve).catch((): Candidate[] => []));
+      void Promise.all([lookup, wrappedLookup]).then(([resolved, wrapped]) => {
+        // Read positions again in case xterm reflowed the line during the lookup.
+        const current = readLine(term, y - 1);
+        emit(resolved, wrapped, current.text === line.text ? scanCandidates(term, current) : []);
       });
     },
   });
