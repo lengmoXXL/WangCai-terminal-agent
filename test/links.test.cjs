@@ -327,6 +327,25 @@ test('the wavy line a file link draws skips the blank cells of an indented conti
   await page.keyboard.up('Meta');
 }));
 
+test('the wavy line shows on the alternate screen, where a full-screen program such as the Codex TUI draws', { timeout: 180000 }, () => withHome('wangcai-links-alt', lists, async ({ home, open }) => {
+  const { page } = await open();
+  const path = 'skills/code-style/tests/results/20261203-072515';
+  mkdirSync(join(home, path), { recursive: true });
+  await createWorkspace(page);
+  await run(page, 'stty -echo');
+  await run(page, `cd '${home}'`);
+  // \033[?1049h puts the terminal on the alternate screen, where the path is all the screen holds.
+  await runUntilShown(page, `clear; printf '\\033[?1049h%s\\n' '${path}'`, '20261203-072515');
+  const marks = () => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .file-link-wavy`)]
+    .map((one) => ({ text: one.dataset.text, display: getComputedStyle(one).display })), ACTIVE_TERMINAL);
+  await page.keyboard.down('Meta');
+  await until(async () => (await marks()).length > 0, { act: () => hover(page, 0, 15) });
+  const wavy = await marks();
+  assert.equal(wavy.map((one) => one.text).join(''), path, 'the wavy covers the path and nothing else');
+  assert.ok(wavy.every((one) => one.display === 'block'), `xterm hides its decorations on the alternate screen: ${JSON.stringify(wavy)}`);
+  await page.keyboard.up('Meta');
+}));
+
 test('a printed web address is a link on every row it covers, and the app opens it', { timeout: 180000 }, () => withHome('wangcai-links-address', lists, async ({ open }) => {
   const { desktop, page } = await open();
   // An address longer than any terminal is wide, so it prints across a wrap.

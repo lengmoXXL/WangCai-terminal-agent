@@ -140,6 +140,10 @@ function wavyUnderline(term: Terminal) {
         const decoration = term.registerDecoration({ marker, x: start, width, height: 1 });
         if (decoration) {
           decoration.onRender(element => {
+            // xterm hides every decoration while the alternate screen is up, where the Codex TUI and other full-screen programs draw.
+            // The row is read from the buffer active as it renders, which is the one xterm places the element by.
+            const row = marker.line - term.buffer.active.viewportY;
+            if (row >= 0 && row < term.rows) element.style.display = 'block';
             element.classList.add('file-link-wavy');
             element.dataset.text = text;
             element.dataset.x = String(start);
