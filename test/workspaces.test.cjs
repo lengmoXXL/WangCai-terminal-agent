@@ -32,10 +32,10 @@ test('local terminal, reconnect and relaunch', { timeout: 180000 }, () => withHo
   assert.ok(overhang <= 0.5, `terminal rows clip their last column by ${overhang.toFixed(2)}px`);
   const terminalShape = await page.evaluate((selector) => {
     const surface = document.querySelector(`${selector} .terminal-surface`);
-    const bar = surface.querySelector('.xterm-scrollable-element > .scrollbar.vertical');
+    const bar = surface.querySelector('.xterm-scrollable-element > .xterm-scrollbar.xterm-vertical');
     const ruler = surface.querySelector('.xterm-decoration-overview-ruler');
     return {
-      bar: [getComputedStyle(bar).width, getComputedStyle(bar.querySelector('.slider')).width],
+      bar: [getComputedStyle(bar).width, getComputedStyle(bar.querySelector('.xterm-slider')).width],
       overlap: surface.querySelector('.xterm-screen').offsetWidth - surface.querySelector('.xterm-viewport').clientWidth,
       outline: [...ruler.getContext('2d').getImageData(0, 0, 1, 1).data],
       // The palette is the theme's to change, so the colour the outline has to hide in is read rather than written here.

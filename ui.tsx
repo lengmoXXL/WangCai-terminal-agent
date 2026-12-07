@@ -48,8 +48,8 @@ function TerminalPane({ context, session, active, connected, generation, profile
     const term = new Terminal({
       fontSize: profile.font.size, lineHeight: profile.font.lineHeight,
       fontFamily: profile.font.family,
-      // xterm takes its scrollbar width from the overview ruler, which also paints the ruler outline.
-      overviewRuler: { width: 10 },
+      // The scrollbar width is what shows the overview ruler, which also paints the ruler outline.
+      scrollbar: { width: 10 },
       scrollback: 10_000, cols: session.cols, rows: session.rows,
       // The file-link wavy line is drawn with registerDecoration, a proposed API.
       allowProposedApi: true,

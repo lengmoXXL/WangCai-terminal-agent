@@ -10,8 +10,8 @@ const painted = (page) => page.evaluate(() => {
   const pane = document.querySelector('.terminal-pane.active');
   const rows = pane.querySelector('.xterm-rows');
   const surface = pane.querySelector('.xterm-scrollable-element');
-  const slider = surface.querySelector('.scrollbar.vertical .slider');
-  const track = surface.querySelector('.scrollbar.vertical');
+  const slider = surface.querySelector('.xterm-scrollbar.xterm-vertical .xterm-slider');
+  const track = surface.querySelector('.xterm-scrollbar.xterm-vertical');
   return {
     text: getComputedStyle(rows).color,
     background: getComputedStyle(surface).backgroundColor,
