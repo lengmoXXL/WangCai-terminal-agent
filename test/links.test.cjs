@@ -294,6 +294,26 @@ test('the deepest reading of a wrapped path wins over a shorter one that also ex
   assert.deepEqual(await links(2), [], 'and the row that carries the rest of it holds no path of its own');
 });
 
+test('the punctuation printed after a path is not part of it', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 60, rows: 10, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: machine(new Set(['src/main.ts', 'lib/bar.ts'])),
+    activate: (...location) => clicks.push(location),
+  });
+  await new Promise((resolve) => term.write('see src/main.ts, and lib/bar.ts:34.\r\n', resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  const found = await links(1);
+  assert.deepEqual(found.map((one) => one.text), ['src/main.ts,', 'lib/bar.ts:34.'], 'the printed runs are the links');
+  found[0].activate({ metaKey: true });
+  found[1].activate({ metaKey: true });
+  assert.deepEqual(clicks, [['src/main.ts', undefined, undefined], ['lib/bar.ts', 34, undefined]], 'and each opens the path without the punctuation');
+});
+
 test('a path the machine holds is a link, and a name that only starts one is not', async (t) => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });

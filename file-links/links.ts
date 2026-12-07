@@ -9,6 +9,8 @@ type FileLocation = Pick<FileClick, 'path' | 'line' | 'column'>;
 const fileTail = /:(?<line>\d+)(?:-\d+)?$/u;
 // A scheme names a place a browser opens, unless a drive letter or a line of a file follows its colon.
 const address = /^(?!file:)(?![A-Za-z]:[\\/])[a-z][\w+.-]*:(?!\d)/i;
+// The punctuation a sentence, a list or a bracket prints after a path, in the alphabets output is printed in.
+const trailingPunctuation = /[.,;:!?'")\]}>、。，；：！？）】」』》]+$/u;
 
 // What a printed text names, and the line of it a suffix points at.
 function readTail(text: string): FileLocation {
@@ -23,7 +25,8 @@ export function fileLocation(text: string): FileLocation | undefined {
     try { return readTail(decodeURIComponent(new URL(text).pathname)); } catch { return; }
   }
   if (address.test(text)) return;
-  const { path, line } = readTail(text);
+  // `foo.ts,` names `foo.ts`: what a run of punctuation alone would leave is kept, so `..` stays a path.
+  const { path, line } = readTail(text.replace(trailingPunctuation, '') || text);
   const unquoted = path.replace(/^["']|["']$/g, '');
   if (!unquoted) return;
   return { path: unquoted, line };
