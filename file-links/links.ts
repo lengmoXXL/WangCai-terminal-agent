@@ -18,18 +18,22 @@ function readTail(text: string): FileLocation {
   return { path: tail ? text.slice(0, -tail[0].length) : text, line: tail ? Number(tail.groups!.line) : undefined };
 }
 
-/** What the text points at, or nothing when it names no path. */
-export function fileLocation(text: string): FileLocation | undefined {
+/**
+ * What the text points at, or nothing when it names no path. `covered` is how much of the text, counted from its
+ * start, the path spans: the line suffix and the punctuation printed after it are not part of it. A `file://`
+ * address is read as a path of its own, which leaves nothing to tell apart, so it is covered whole.
+ */
+export function fileLocation(text: string): (FileLocation & { covered: number }) | undefined {
   if (text.startsWith('file://')) {
     // A URL escapes the spaces a plain path cannot hold, so it is read as a path of its own.
-    try { return readTail(decodeURIComponent(new URL(text).pathname)); } catch { return; }
+    try { return { ...readTail(decodeURIComponent(new URL(text).pathname)), covered: text.length }; } catch { return; }
   }
   if (address.test(text)) return;
   // `foo.ts,` names `foo.ts`: what a run of punctuation alone would leave is kept, so `..` stays a path.
   const { path, line } = readTail(text.replace(trailingPunctuation, '') || text);
   const unquoted = path.replace(/^["']|["']$/g, '');
   if (!unquoted) return;
-  return { path: unquoted, line };
+  return { path: unquoted, line, covered: (/^["']/.test(path) ? 1 : 0) + unquoted.length };
 }
 
 /** How long a look stays answered, as VS Code keeps the links of a line as well. */
@@ -214,15 +218,23 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
 
   const emit = (candidates: Candidate[], callback: (links: ILink[]) => void) => {
     callback(candidates.map(candidate => {
+      // The link covers the whole run, so a pointer anywhere on it opens the path; the wavy line stops where the
+      // path does, before the punctuation printed after it.
       const parts = candidate.parts.map(part => {
         const position = cellWalker(term, part.row);
-        return { start: position(part.start), end: position(part.start + part.text.length - 1, true) };
+        // Every part is a run that read as a path when the search took it, and this reads the same text again.
+        const covered = fileLocation(part.text)!.covered;
+        const start = position(part.start);
+        return {
+          mark: { start, end: position(part.start + covered - 1, true) },
+          range: { start, end: position(part.start + part.text.length - 1, true) },
+        };
       });
       const link: ILink = {
-        range: { start: parts[0].start, end: parts[parts.length - 1].end },
+        range: { start: parts[0].range.start, end: parts[parts.length - 1].range.end },
         text: candidate.text,
         decorations: { underline: false, pointerCursor: command },
-        hover: () => { hovered = { link, parts }; refresh(); },
+        hover: () => { hovered = { link, parts: parts.map(part => part.mark) }; refresh(); },
         leave: () => { if (hovered?.link === link) { hovered = undefined; refresh(); } },
         activate: (event: MouseEvent) => {
           if (event.metaKey) targets.activate(candidate.abs, candidate.line, candidate.column);

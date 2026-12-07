@@ -471,6 +471,26 @@ test('the wavy line a file link draws skips the blank cells of an indented conti
   await page.keyboard.up('Meta');
 }));
 
+test('the wavy line stops before the punctuation printed after a path', { timeout: 180000 }, () => withHome('wangcai-links-punctuation', lists, async ({ home, open }) => {
+  const { page } = await open();
+  const path = 'skills/code-style/tests/results/20261203-072515';
+  mkdirSync(join(home, 'skills/code-style/tests/results'), { recursive: true });
+  writeFileSync(join(home, path), '');
+  await createWorkspace(page);
+  await run(page, 'stty -echo');
+  await run(page, `cd '${home}'`);
+  await runUntilShown(page, `clear; printf '%s\\n' 'see ${path}, and ${path}.'`, '20261203-072515');
+  const marks = () => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .file-link-wavy`)].map((one) => one.dataset.text), ACTIVE_TERMINAL);
+  await page.keyboard.down('Meta');
+  await until(async () => (await marks()).length === 1, { act: () => hover(page, 0, 8) });
+  assert.deepEqual(await marks(), [path], 'the wavy covers the path and not the comma after it');
+  // The link itself still covers the whole printed run, so the punctuation is a place a pointer can open it from.
+  await hover(page, 0, path.length + 4);
+  await until(async () => (await marks()).length === 1);
+  assert.deepEqual(await marks(), [path], 'and the pointer on the comma finds the same link');
+  await page.keyboard.up('Meta');
+}));
+
 test('the wavy line underlines only the path, not the borders of a wrapped table cell', { timeout: 180000 }, () => withHome('wangcai-links-table', lists, async ({ home, open }) => {
   const { page } = await open();
   const directory = join(home, ...Array.from({ length: 12 }, (_, at) => `directory-named-${at}-for-wrapping`));
