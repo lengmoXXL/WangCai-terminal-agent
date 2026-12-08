@@ -3,9 +3,11 @@ const assert = require('node:assert/strict');
 const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
 const { ACTIVE_TERMINAL, createWorkspace, lists, run, screen } = require('./terminal-agent-ui.cjs');
 
-// A pane with more output than its screen holds, which is what gives the scrollbar a scrollback to show.
+// A pane with more output than its screen holds, which is what gives the scrollbar a scrollback to show. The echo of
+// the typed line is off, so the last number on the screen is the last line of the output.
 const scrolledBack = async (page) => {
   await createWorkspace(page);
+  await run(page, 'stty -echo');
   await run(page, 'seq 1 300');
   await until(async () => (await screen(page)).includes('300'));
 };
@@ -26,8 +28,9 @@ test('the scrollbar stays out of the way until the terminal scrolls', { timeout:
   const shown = await opacity();
   assert.ok(shown > 0 && shown < 1, `the scrollbar shows at ${shown} opacity while the terminal scrolls`);
   await until(async () => (await opacity()) === 0);
-  // A full-screen program leaving changes the buffer, which xterm reports as a scroll: nothing shows for that. The
-  // program is held on the alternate screen until the scroll the command's own echo caused has rested.
+  // A full-screen program leaving changes the buffer, which xterm reports as a scroll: nothing shows for that. Typing
+  // into a terminal scrolled up brings it back to the bottom, which is a scroll the bar does show, so the program is
+  // held on the alternate screen until that one has rested.
   await run(page, "printf '\\033[?1049h'; sleep 2; printf '\\033[?1049l'");
   await until(async () => (await opacity()) === 0);
   await until(async () => (await screen(page)).includes('300'));
