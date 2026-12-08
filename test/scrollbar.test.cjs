@@ -1,16 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { ACTIVE_TERMINAL, createWorkspace, lists, run, screen } = require('./terminal-agent-ui.cjs');
-
-// A pane with more output than its screen holds, which is what gives the scrollbar a scrollback to show. The echo of
-// the typed line is off, so the last number on the screen is the last line of the output.
-const scrolledBack = async (page) => {
-  await createWorkspace(page);
-  await run(page, 'stty -echo');
-  await run(page, 'seq 1 300');
-  await until(async () => (await screen(page)).includes('300'));
-};
+const { ACTIVE_TERMINAL, lists, rows, run, scrolledBack, screen } = require('./terminal-agent-ui.cjs');
 
 test('the scrollbar stays out of the way until the terminal scrolls', { timeout: 180000 }, () => withWindow('wangcai-scrollbar', lists, async ({ page, errors }) => {
   await scrolledBack(page);
@@ -43,8 +34,8 @@ test('the scrollbar takes the pointer: a wheel over it scrolls, its track pages 
   await scrolledBack(page);
   const bar = page.locator(`${ACTIVE_TERMINAL} .terminal-scrollbar`);
   const thumb = page.locator(`${ACTIVE_TERMINAL} .terminal-scrollbar-thumb`);
-  // The rows the screen holds, as the numbers seq printed: its first is where the screen starts in the scrollback.
-  const top = () => page.evaluate((selector) => Number([...document.querySelectorAll(`${selector} .xterm-rows > div`)].map((row) => Number(row.textContent)).find(Number.isInteger)), ACTIVE_TERMINAL);
+  // The first row that holds one of the numbers seq printed: where the screen starts in the scrollback.
+  const top = async () => (await rows(page)).map(Number).find(Number.isInteger);
   // The scrollbar is only there while the terminal scrolls, so it is put up as a scroll would for each press.
   const up = () => bar.evaluate((element) => element.classList.add('scrolling'));
   const down = () => bar.evaluate((element) => element.classList.remove('scrolling'));

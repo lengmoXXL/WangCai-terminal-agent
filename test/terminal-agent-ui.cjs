@@ -40,6 +40,9 @@ const pluginDirectory = (id) => resolve(__dirname, `../../WangCai-${id}`);
 // What the terminal in front draws.
 const screen = (page) => page.evaluate((selector) => document.querySelector(`${selector} .xterm-rows`)?.textContent ?? '', ACTIVE_TERMINAL);
 
+// The same, a row at a time.
+const rows = (page) => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .xterm-rows > div`)].map((row) => row.textContent), ACTIVE_TERMINAL);
+
 // The error cards the window's corner shows, which a healthy run leaves empty.
 const errorCards = (page) => page.locator('.notification.error').count();
 
@@ -78,4 +81,13 @@ const createWorkspace = async (page) => {
   await until(async () => /\S/.test(await screen(page)));
 };
 
-module.exports = { lists, pluginDirectory, openWorkspaceMenu, ACTIVE_TERMINAL, activeTerminal, run, createWorkspace, openView, screen, errorCards, openWorkspaces, storedConfig, storedWorkspace, tabs, closeWorkspace, names, settled, runUntilShown };
+// Opens a local workspace and prints more than its screen holds, which is what gives the pane a scrollback. It waits
+// for a row that says the last line and nothing else: the echo of the typed line holds that number as well, and the
+// shell's line editor echoes what is typed whatever the tty's own echo is set to.
+const scrolledBack = async (page) => {
+  await createWorkspace(page);
+  await run(page, 'seq 1 300');
+  await until(async () => (await rows(page)).includes('300'));
+};
+
+module.exports = { lists, pluginDirectory, openWorkspaceMenu, ACTIVE_TERMINAL, activeTerminal, run, createWorkspace, openView, screen, rows, errorCards, openWorkspaces, storedConfig, storedWorkspace, tabs, closeWorkspace, names, settled, runUntilShown, scrolledBack };

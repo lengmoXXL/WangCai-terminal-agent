@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { lists, createWorkspace, run, screen } = require('./terminal-agent-ui.cjs');
+const { lists, scrolledBack } = require('./terminal-agent-ui.cjs');
 const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
 
 // This pane draws its glyphs as DOM rows, so the colours are read where they are computed. xterm writes its own
@@ -33,11 +33,9 @@ const switchTo = async (page, name) => {
 };
 
 test('a switch of theme recolours the running terminal without building it again', { timeout: 180000 }, () => withWindow('wangcai-agent-theme', lists, async ({ page, errors }) => {
-  await createWorkspace(page);
-  // More output than the screen holds. A terminal built again is handed the pty's snapshot, which carries the visible
-  // screen only, so the scrollback above it is what a rebuild cannot bring back.
-  await run(page, 'seq 1 300');
-  await until(async () => (await screen(page)).includes('300'));
+  // A terminal built again is handed the pty's snapshot, which carries the visible screen only, so the scrollback
+  // above the screen is what a rebuild cannot bring back.
+  await scrolledBack(page);
   const dark = await painted(page);
   assert.equal(dark.scheme, 'dark');
   assert.equal(dark.background, 'rgb(25, 26, 27)', 'the terminal is painted in the dark background');

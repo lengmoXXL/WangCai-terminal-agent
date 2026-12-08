@@ -38,8 +38,9 @@ test('local terminal, reconnect and relaunch', { timeout: 180000 }, () => withHo
     return {
       bar: getComputedStyle(surface.querySelector('.terminal-scrollbar')).width,
       overlap: grid.offsetWidth - surface.querySelector('.xterm-viewport').clientWidth,
-      // What the grid leaves of the surface: a fit that held a strip back for a scrollbar would leave more than a cell.
-      spare: surface.getBoundingClientRect().right - grid.getBoundingClientRect().right,
+      // What the grid leaves of the surface in all: a fit that held a strip back for a scrollbar would leave more than a
+      // cell, however the grid is placed in what is left.
+      spare: surface.getBoundingClientRect().width - grid.getBoundingClientRect().width,
       cell: run.getBoundingClientRect().width / run.textContent.length,
     };
   }, ACTIVE_TERMINAL);
