@@ -401,10 +401,13 @@ const point = (page, row, at) => page.evaluate(([selector, row, at]) => {
 }, [ACTIVE_TERMINAL, row, at]);
 
 // Puts the pointer on one character of a row, after leaving the terminal so the line is read again. A link does not
-// always mark the screen, so this waits the look out rather than for a mark to appear.
+// always mark the screen, so this waits the look out rather than for a mark to appear. xterm asks for the links of a
+// line only when the pointer comes to a cell it was not on, so the pointer goes by the neighbouring row on its way back.
 const hover = async (page, row, at) => {
   const [x, y] = await point(page, row, at);
+  const cellHeight = await page.evaluate((selector) => document.querySelector(`${selector} .xterm-screen`).clientHeight / document.querySelectorAll(`${selector} .xterm-rows > div`).length, ACTIVE_TERMINAL);
   await page.mouse.move(0, 0);
+  await page.mouse.move(x, row > 0 ? y - cellHeight : y + cellHeight);
   await page.mouse.move(x, y);
   await page.waitForTimeout(500);
 };
@@ -502,8 +505,9 @@ test('the wavy line underlines only the path, not the borders of a wrapped table
   await runUntilShown(page, `clear; printf '%s\\n' '| abs | ${path} |'`, 'linked-file.ts');
   const marks = () => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .file-link-wavy`)].map((one) => one.dataset.text), ACTIVE_TERMINAL);
   const rows = (await drawn(page)).rows;
-  const first = rows.findIndex((row) => row.includes('directory-named-0'));
-  const last = rows.findIndex((row) => row.includes('linked-file.ts'));
+  // The row the line starts on and the one it ends on, wherever the terminal breaks it.
+  const first = rows.findIndex((row) => row.includes('| abs |'));
+  const last = rows.findLastIndex((row) => row.includes('|'));
   assert.ok(first >= 0 && last > first, 'the bordered path wraps');
   await page.keyboard.down('Meta');
   await until(async () => (await marks()).length > 0, { act: () => hover(page, first, 10) });

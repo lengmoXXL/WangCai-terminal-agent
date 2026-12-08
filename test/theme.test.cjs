@@ -10,15 +10,15 @@ const painted = (page) => page.evaluate(() => {
   const pane = document.querySelector('.terminal-pane.active');
   const rows = pane.querySelector('.xterm-rows');
   const surface = pane.querySelector('.xterm-scrollable-element');
-  const slider = surface.querySelector('.xterm-scrollbar.xterm-vertical .xterm-slider');
-  const track = surface.querySelector('.xterm-scrollbar.xterm-vertical');
+  const bar = pane.querySelector('.terminal-scrollbar');
+  const thumb = bar.querySelector('.terminal-scrollbar-thumb');
   return {
     text: getComputedStyle(rows).color,
     background: getComputedStyle(surface).backgroundColor,
     scheme: document.documentElement.style.colorScheme,
     // How much of the track the thumb covers: the deeper the scrollback, the shorter it is.
-    thumb: slider ? parseFloat(slider.style.height) : 0,
-    track: track ? parseFloat(getComputedStyle(track).height) : 0,
+    thumb: parseFloat(thumb.style.height),
+    track: parseFloat(getComputedStyle(bar).height),
   };
 });
 

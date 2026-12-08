@@ -32,19 +32,20 @@ test('local terminal, reconnect and relaunch', { timeout: 180000 }, () => withHo
   assert.ok(overhang <= 0.5, `terminal rows clip their last column by ${overhang.toFixed(2)}px`);
   const terminalShape = await page.evaluate((selector) => {
     const surface = document.querySelector(`${selector} .terminal-surface`);
-    const bar = surface.querySelector('.xterm-scrollable-element > .xterm-scrollbar.xterm-vertical');
-    const ruler = surface.querySelector('.xterm-decoration-overview-ruler');
+    const grid = surface.querySelector('.xterm-screen');
+    // The cell as drawn: a run of characters over the width it takes.
+    const run = [...grid.querySelectorAll('.xterm-rows > div > span')].find((span) => span.textContent.length > 1);
     return {
-      bar: [getComputedStyle(bar).width, getComputedStyle(bar.querySelector('.xterm-slider')).width],
-      overlap: surface.querySelector('.xterm-screen').offsetWidth - surface.querySelector('.xterm-viewport').clientWidth,
-      outline: [...ruler.getContext('2d').getImageData(0, 0, 1, 1).data],
-      // The palette is the theme's to change, so the colour the outline has to hide in is read rather than written here.
-      background: [...getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number), 255],
+      bar: getComputedStyle(surface.querySelector('.terminal-scrollbar')).width,
+      overlap: grid.offsetWidth - surface.querySelector('.xterm-viewport').clientWidth,
+      // What the grid leaves of the surface: a fit that held a strip back for a scrollbar would leave more than a cell.
+      spare: surface.getBoundingClientRect().right - grid.getBoundingClientRect().right,
+      cell: run.getBoundingClientRect().width / run.textContent.length,
     };
   }, ACTIVE_TERMINAL);
-  assert.deepEqual(terminalShape.bar, ['10px', '10px'], 'the terminal scrollbar is 10px wide');
+  assert.equal(terminalShape.bar, '10px', 'the terminal scrollbar is 10px wide');
   assert.ok(terminalShape.overlap <= 0, `the terminal grid runs ${terminalShape.overlap}px under the viewport scrollbar`);
-  assert.deepEqual(terminalShape.outline, terminalShape.background, 'the overview ruler outline hides in the terminal background');
+  assert.ok(terminalShape.spare < terminalShape.cell, `the grid leaves ${terminalShape.spare}px of a ${terminalShape.cell}px cell: the scrollbar takes no space of its own`);
   // The caret box xterm places at the cursor, pushed past the pane's right edge with text in it.
   const caretShift = await page.evaluate((selector) => {
     const surface = document.querySelector(`${selector} .terminal-surface`);

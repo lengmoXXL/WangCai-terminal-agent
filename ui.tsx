@@ -10,6 +10,7 @@ import type { UiContext } from '@lengmoxxl/sdk/channel';
 import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
 import { resetTerminal } from './reset';
+import { drawScrollbar } from './scrollbar';
 import { maxImageBytes, terminalMachineOf } from './shared';
 import type { Config, MachineState, Session, Settings, WangcaiAPI, Workspace } from './shared';
 import '@xterm/xterm/css/xterm.css';
@@ -21,7 +22,7 @@ let frontSessionId: string | undefined;
 // Kept out of the pane's props: a theme in them would build the terminal again on a switch, and a terminal built again
 // loses the scrollback and the program's own drawing.
 let theme: Theme;
-const xtermTheme = (given: Theme) => ({ ...given, overviewRulerBorder: given.background, selectionBackground: given.selection });
+const xtermTheme = (given: Theme) => ({ ...given, selectionBackground: given.selection });
 
 const OUTPUT_REPORT = 250;
 
@@ -48,8 +49,9 @@ function TerminalPane({ context, session, active, connected, generation, profile
     const term = new Terminal({
       fontSize: profile.font.size, lineHeight: profile.font.lineHeight,
       fontFamily: profile.font.family,
-      // The scrollbar width is what shows the overview ruler, which also paints the ruler outline.
-      scrollbar: { width: 10 },
+      // The scrollbar is drawn over the grid by drawScrollbar: xterm's own would take a strip of the width for itself,
+      // and its fit would hold that strip back.
+      scrollbar: { showScrollbar: false },
       scrollback: 10_000, cols: session.cols, rows: session.rows,
       // The file-link wavy line is drawn with registerDecoration, a proposed API.
       allowProposedApi: true,
@@ -74,6 +76,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
     terminal.current = term;
     let alive = true;
     let replaying = false;
+    const scrollbar = drawScrollbar(term, () => replaying);
     const fitGrid = () => {
       if (!replaying && surface.offsetWidth && surface.offsetHeight) addon.fit();
     };
@@ -272,7 +275,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       cancelIdleCallback(webglTask);
       surface.removeEventListener('paste', paste, true);
       input.dispose(); resize.dispose(); observer.disconnect(); shown.disconnect(); offTheme();
-      command.dispose(); links.dispose(); socket?.close();
+      scrollbar.dispose(); command.dispose(); links.dispose(); socket?.close();
       disposeWithWebgl(() => term.dispose());
       terminal.current = null;
       fit.current = null;
