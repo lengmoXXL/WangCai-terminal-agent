@@ -19,12 +19,14 @@
 .wangcai-terminal-agent .terminal-surface .xterm-scrollable-element { height: 100%; display: grid; place-content: center; }
 /* The viewport's native scrollbar would only steal the width the grid is sized for, and xterm draws none of its own. */
 .wangcai-terminal-agent .terminal-surface .xterm-viewport::-webkit-scrollbar { display: none; }
-/* The scrollbar is drawn over the grid, and is out of the way until the terminal scrolls: translucent while it shows,
-   so the text under it stays readable, and firmer under a pointer that is about to take hold of it. */
-.wangcai-terminal-agent .terminal-scrollbar { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; z-index: 8; opacity: 0; pointer-events: none; transition: opacity 200ms; }
-.wangcai-terminal-agent .terminal-scrollbar.scrolling, .wangcai-terminal-agent .terminal-scrollbar.dragging { opacity: .4; pointer-events: auto; }
-.wangcai-terminal-agent .terminal-scrollbar.scrolling:hover, .wangcai-terminal-agent .terminal-scrollbar.dragging { opacity: .7; }
-.wangcai-terminal-agent .terminal-scrollbar-thumb { position: absolute; top: 0; left: 2px; right: 2px; border-radius: 3px; background: var(--wc-foreground); cursor: default; }
+/* The scrollbar is drawn over the grid, and is out of the way until the terminal scrolls. It follows the one xterm
+   drew: a slider as wide as its track, in the theme's foreground at 20%, 40% under the pointer and 50% while held,
+   fading in fast and out slowly. */
+.wangcai-terminal-agent .terminal-scrollbar { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; z-index: 8; opacity: 0; pointer-events: none; transition: opacity 800ms linear; }
+.wangcai-terminal-agent .terminal-scrollbar.scrolling, .wangcai-terminal-agent .terminal-scrollbar.dragging { opacity: 1; pointer-events: auto; transition: opacity 100ms linear; }
+.wangcai-terminal-agent .terminal-scrollbar-thumb { position: absolute; top: 0; left: 0; right: 0; background: color-mix(in srgb, var(--wc-foreground) 20%, transparent); cursor: default; }
+.wangcai-terminal-agent .terminal-scrollbar-thumb:hover { background: color-mix(in srgb, var(--wc-foreground) 40%, transparent); }
+.wangcai-terminal-agent .terminal-scrollbar-thumb:active { background: color-mix(in srgb, var(--wc-foreground) 50%, transparent); }
 /* The corner card leaves after a few seconds, but a socket still down keeps this small cue on the pane itself. */
 .wangcai-terminal-agent .terminal-reconnecting { position: absolute; top: 12px; right: 12px; padding: 2px 8px; border: 1px solid var(--wc-border); border-radius: 4px; background: var(--wc-surface); color: var(--wc-muted); font-size: 11px; pointer-events: none; }
 .wangcai-terminal-agent .terminal-exit { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: color-mix(in srgb, var(--wc-background) 85%, transparent); }

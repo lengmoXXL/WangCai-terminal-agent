@@ -39,6 +39,35 @@ test('a codex workspace asks for its remote directory before it starts', { timeo
   await close();
 }));
 
+test('the field takes the keys back when an open that was handed them fails', { timeout: 180000 }, () => withHome('wangcai-codex-handback', {}, async ({ home, open }) => {
+  const init = join(home, '.config/wangcai/init.ts');
+  writeFileSync(init, `
+    export default {
+      workspaces: [
+        { id: 'terminal-agent', directory: ${JSON.stringify(pluginDirectory('terminal-agent'))}, config: { codex: { enabled: true }, machines: [{ name: '测试服务器', host: 'wangcai-test.invalid' }] } },
+      ],
+      tabs: [],
+    };
+  `);
+  const { page, close } = await open();
+  await openWorkspaceMenu(page);
+  await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 codex + 测试服务器' }).click();
+  const prompt = page.locator('.codex-prompt');
+  await prompt.waitFor();
+  await prompt.locator('input').fill('~/project');
+  await page.keyboard.press('Enter');
+  // The window hands the keys to the page while the field is disabled for the open, as it does whenever a page is
+  // brought forward: the field cannot take them until the open has failed.
+  await page.evaluate(() => {
+    const page = document.querySelector('[data-plugin]');
+    page.focus();
+    page.dispatchEvent(new CustomEvent('wangcai:shown'));
+  });
+  await page.locator('.notification.error').waitFor();
+  await until(() => page.evaluate(() => document.activeElement === document.querySelector('.codex-prompt input')));
+  await close();
+}));
+
 test('an error message clears itself after a while', { timeout: 180000 }, () => withHome('wangcai-error-dismiss', {}, async ({ home, open }) => {
   const init = join(home, '.config/wangcai/init.ts');
   writeFileSync(init, `
@@ -123,23 +152,58 @@ test('a codex workspace opens its directory through a custom codex command', { t
   await close();
 }));
 
-test('the arrow keys choose a directory and Enter opens the one they are on', { timeout: 180000 }, () => withHome('wangcai-codex-arrows', {}, async ({ home, open }) => {
+test('the arrow keys choose a directory, Enter takes it into the input, and Enter there opens it', { timeout: 180000 }, () => withHome('wangcai-codex-arrows', {}, async ({ home, open }) => {
   for (const name of ['alpha', 'beta']) mkdirSync(join(home, name));
   fakeCodex(home, '/tmp/wangcai-fake-codex-arrows.sock');
   const { page, close } = await open();
   await openWorkspaceMenu(page);
   await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 codex + 本机' }).click();
-  const rows = page.locator('.codex-prompt .codex-prompt-list button');
+  const prompt = page.locator('.codex-prompt');
+  const rows = prompt.locator('.codex-prompt-list button');
   await rows.first().waitFor();
   const on = () => rows.evaluateAll((list) => list.findIndex((one) => one.getAttribute('aria-current') === 'true'));
-  assert.equal(await on(), 0, 'the first row is the one the keys are on');
+  assert.equal(await on(), -1, 'no row is on until the keys or the pointer are on one');
   await page.keyboard.press('ArrowUp');
-  assert.equal(await on(), 0, 'the first row holds');
+  assert.equal(await on(), 0, 'the first row is where the keys start');
   await page.keyboard.press('ArrowDown');
   assert.equal(await on(), 1, 'the next row is the one the keys are on');
   const second = (await rows.nth(1).textContent()).replace('/', '');
   await page.keyboard.press('Enter');
+  assert.equal(await prompt.locator('input').inputValue(), `~/${second}/`, 'Enter takes the row into the input');
+  assert.equal(storedWorkspace(home).cwd, undefined, 'and opens nothing');
+  assert.equal(await on(), -1, 'no row is on once a row has been taken');
+  await page.keyboard.press('Enter');
   await until(() => storedWorkspace(home).cwd === join(home, second));
+  await close();
+}));
+
+test('the keys keep their row when the list scrolls under a pointer that never moved over it', { timeout: 180000 }, () => withHome('wangcai-codex-rest', {}, async ({ home, open }) => {
+  // More directories than the list is tall, so that moving down scrolls it.
+  for (let at = 0; at < 20; at++) mkdirSync(join(home, `dir-${String(at).padStart(2, '0')}`));
+  const init = join(home, '.config/wangcai/init.ts');
+  writeFileSync(init, `
+    export default {
+      workspaces: [
+        { id: 'terminal-agent', directory: ${JSON.stringify(pluginDirectory('terminal-agent'))}, config: { codex: { enabled: true } } },
+      ],
+      tabs: [],
+    };
+  `);
+  const { page, close } = await open();
+  await openWorkspaceMenu(page);
+  await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 codex + 本机' }).click();
+  const prompt = page.locator('.codex-prompt');
+  await prompt.locator('input').waitFor();
+  // The pointer is left where the list will be drawn, before the machine has answered: it never moves over a row.
+  const area = await prompt.boundingBox();
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2 + 10);
+  const rows = prompt.locator('.codex-prompt-list button');
+  await rows.filter({ hasText: 'dir-19/' }).waitFor();
+  const on = () => rows.evaluateAll((list) => list.findIndex((one) => one.getAttribute('aria-current') === 'true'));
+  assert.equal(await on(), -1, 'no row is on: the pointer did not move');
+  for (let at = 0; at < 12; at++) await page.keyboard.press('ArrowDown');
+  // The first press takes the first row, so twelve presses are on the twelfth.
+  assert.equal(await on(), 11, 'the keys keep their row while the list scrolls under the pointer');
   await close();
 }));
 

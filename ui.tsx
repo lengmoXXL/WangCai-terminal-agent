@@ -308,20 +308,29 @@ function TerminalPane({ context, session, active, connected, generation, profile
 }
 
 // A codex workspace before its directory is answered: ask for the directory, completing from the machine's fs. The
-// directories of the one being typed are rows the arrow keys move through, and Enter opens the row they are on, or
-// what is typed when the list holds none.
+// directories of the one being typed are rows the arrow keys move through. Enter takes the row they are on into the
+// input, and opens what the input says when no row is.
 function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Workspace }) {
   const [value, setValue] = useState('~/');
   // What the machine holds in the directory being typed, once it answers.
   const [held, setHeld] = useState<{ parent: string; names: string[] }>();
-  const [index, setIndex] = useState(0);
+  // The row the keys or the pointer are on, or -1: what the input says is what Enter opens.
+  const [index, setIndex] = useState(-1);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  // Where the pointer was when it last made a row current. Scrolling the list moves another row under a pointer at
-  // rest, which the browser reports as a move at the same place, and the keys would lose the row they are on.
-  const pointer = useRef({ x: -1, y: -1 });
-  useEffect(() => { input.current?.focus(); }, []);
+  // The field takes the keys whenever it can: when it mounts, and when a failed open has left it usable again, as the
+  // window may have handed the keys to the page while the field was disabled.
+  useEffect(() => { if (!busy) input.current?.focus(); }, [busy]);
+  // The window hands the keys to a page by focusing it and telling it so: the field answers by taking them, as the
+  // terminal pane does, or the keys would stay on the page around it.
+  useEffect(() => {
+    const page = input.current?.closest<HTMLElement>('[data-plugin]');
+    if (!page) return;
+    const shown = () => input.current?.focus();
+    page.addEventListener('wangcai:shown', shown);
+    return () => page.removeEventListener('wangcai:shown', shown);
+  }, []);
   const cut = value.lastIndexOf('/');
   const parent = value.slice(0, cut + 1);
   const prefix = value.slice(cut + 1);
@@ -346,23 +355,25 @@ function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Wo
     setBusy(true);
     api.codexOpen(workspace.id, path).catch((error: Error) => { context.notify.error(error.message); setBusy(false); });
   };
+  // A directory taken from the list goes into the input as the directory to go on from, and no row is on.
+  const fill = (name: string) => { setValue(`${parent}${name}/`); setIndex(-1); };
   const complete = () => {
     if (names.length === 0) return;
-    if (names.length === 1) { setValue(`${parent}${names[0]}/`); return; }
+    if (names.length === 1) { fill(names[0]); return; }
     const common = names.reduce((left, right) => { let at = 0; while (at < left.length && at < right.length && left[at] === right[at]) at++; return left.slice(0, at); });
-    if (common.length > prefix.length) setValue(`${parent}${common}`);
+    if (common.length > prefix.length) { setValue(`${parent}${common}`); setIndex(-1); }
   };
   return <div className="codex-prompt">
     <div className="codex-prompt-card">
       <input ref={input} value={value} placeholder="工作目录，如 ~/project" spellCheck={false} disabled={busy}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(event) => { setValue(event.target.value); setIndex(-1); }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             setIndex(Math.max(0, Math.min(names.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1))));
           } else if (event.key === 'Enter') {
             event.preventDefault();
-            open(names[current] === undefined ? value : `${parent}${names[current]}`);
+            if (current >= 0) fill(names[current]); else open(value);
           } else if (event.key === 'Tab') {
             event.preventDefault();
             complete();
@@ -371,12 +382,10 @@ function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Wo
       {names.length > 0 && !busy && <ul className="codex-prompt-list" ref={list}>
         {names.map((name, at) => <li key={name}>
           <button type="button" aria-current={at === current}
-            onMouseMove={(event) => {
-              if (event.clientX === pointer.current.x && event.clientY === pointer.current.y) return;
-              pointer.current = { x: event.clientX, y: event.clientY };
-              setIndex(at);
-            }}
-            onClick={() => { setValue(`${parent}${name}/`); input.current?.focus(); }}>{name}/</button>
+            // A pointer at rest can be reported as moving when the row under it changes; such a move reports no
+            // movement of its own.
+            onMouseMove={(event) => { if (event.movementX || event.movementY) setIndex(at); }}
+            onClick={() => { fill(name); input.current?.focus(); }}>{name}/</button>
         </li>)}
       </ul>}
     </div>

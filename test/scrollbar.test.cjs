@@ -14,10 +14,12 @@ test('the scrollbar stays out of the way until the terminal scrolls', { timeout:
   assert.equal(await opacity(), 0, 'the scrollbar is hidden while the pointer is over the pane');
   await page.keyboard.press('Shift+PageUp');
   await until(async () => (await opacity()) > 0);
-  // The fade in takes a moment, so the opacity is read once it has settled.
-  await page.waitForTimeout(300);
-  const shown = await opacity();
-  assert.ok(shown > 0 && shown < 1, `the scrollbar shows at ${shown} opacity while the terminal scrolls`);
+  // The thumb is painted in a colour of its own, which the fade does not touch: how opaque that colour is.
+  const painted = await page.evaluate((selector) => {
+    const parts = getComputedStyle(document.querySelector(`${selector} .terminal-scrollbar-thumb`)).backgroundColor.match(/[\d.]+/g).map(Number);
+    return parts.length === 4 ? parts[3] : 1;
+  }, ACTIVE_TERMINAL);
+  assert.ok(painted > 0 && painted < 1, `the thumb is painted at ${painted} alpha while the scrollbar shows`);
   await until(async () => (await opacity()) === 0);
   // A full-screen program leaving changes the buffer, which xterm reports as a scroll: nothing shows for that. Typing
   // into a terminal scrolled up brings it back to the bottom, which is a scroll the bar does show, so the program is
