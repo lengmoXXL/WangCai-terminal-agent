@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Terminal } from '@xterm/xterm';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
@@ -307,50 +307,79 @@ function TerminalPane({ context, session, active, connected, generation, profile
   </div>;
 }
 
-// A codex workspace before its directory is answered: ask for the directory, completing from the machine's fs.
+// A codex workspace before its directory is answered: ask for the directory, completing from the machine's fs. The
+// directories of the one being typed are rows the arrow keys move through, and Enter opens the row they are on, or
+// what is typed when the list holds none.
 function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Workspace }) {
   const [value, setValue] = useState('~/');
-  const [names, setNames] = useState<string[]>([]);
+  // What the machine holds in the directory being typed, once it answers.
+  const [held, setHeld] = useState<{ parent: string; names: string[] }>();
+  const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  // Where the pointer was when it last made a row current. Scrolling the list moves another row under a pointer at
+  // rest, which the browser reports as a move at the same place, and the keys would lose the row they are on.
+  const pointer = useRef({ x: -1, y: -1 });
   useEffect(() => { input.current?.focus(); }, []);
   const cut = value.lastIndexOf('/');
   const parent = value.slice(0, cut + 1);
   const prefix = value.slice(cut + 1);
   useEffect(() => {
-    if (!parent) { setNames([]); return; }
+    if (!parent) { setHeld(undefined); return; }
     let alive = true;
     const timer = setTimeout(() => {
       api.codexDirectories(workspace.id, parent)
-        .then((list) => { if (alive) setNames(list.filter((name) => name.startsWith(prefix))); })
-        .catch(() => { if (alive) setNames([]); });
+        .then((names) => { if (alive) setHeld({ parent, names }); })
+        .catch(() => { if (alive) setHeld(undefined); });
     }, 150);
     return () => { alive = false; clearTimeout(timer); };
-  }, [parent, prefix]);
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (busy || !value.trim()) return;
+  }, [parent, workspace.id]);
+  // A row names a directory of the one being typed, so an answer for another directory is not shown while the machine
+  // is asked about this one.
+  const names = held?.parent === parent ? held.names.filter((name) => name.startsWith(prefix)) : [];
+  const current = Math.min(index, names.length - 1);
+  // The list is as tall as it may be, so the row the keys are on is brought into view.
+  useEffect(() => { list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }, [current]);
+  const open = (path: string) => {
+    if (busy || !path.trim()) return;
     setBusy(true);
-    api.codexOpen(workspace.id, value).catch((error: Error) => { context.notify.error(error.message); setBusy(false); });
+    api.codexOpen(workspace.id, path).catch((error: Error) => { context.notify.error(error.message); setBusy(false); });
   };
   const complete = () => {
     if (names.length === 0) return;
     if (names.length === 1) { setValue(`${parent}${names[0]}/`); return; }
-    const common = names.reduce((left, right) => { let index = 0; while (index < left.length && index < right.length && left[index] === right[index]) index++; return left.slice(0, index); });
+    const common = names.reduce((left, right) => { let at = 0; while (at < left.length && at < right.length && left[at] === right[at]) at++; return left.slice(0, at); });
     if (common.length > prefix.length) setValue(`${parent}${common}`);
   };
   return <div className="codex-prompt">
-    <form onSubmit={submit}>
-      <div className="codex-prompt-title">{workspace.name}</div>
-      <input ref={input} value={value} placeholder="工作目录，如 ~/project" spellCheck={false}
-        onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Tab') { event.preventDefault(); complete(); } }} disabled={busy} />
-      {names.length > 0 && !busy && <ul className="codex-prompt-list">
-        {names.map((name) => <li key={name}>
-          <button type="button" onClick={() => { setValue(`${parent}${name}/`); input.current?.focus(); }}>{name}/</button>
+    <div className="codex-prompt-card">
+      <input ref={input} value={value} placeholder="工作目录，如 ~/project" spellCheck={false} disabled={busy}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            setIndex(Math.max(0, Math.min(names.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1))));
+          } else if (event.key === 'Enter') {
+            event.preventDefault();
+            open(names[current] === undefined ? value : `${parent}${names[current]}`);
+          } else if (event.key === 'Tab') {
+            event.preventDefault();
+            complete();
+          }
+        }} />
+      {names.length > 0 && !busy && <ul className="codex-prompt-list" ref={list}>
+        {names.map((name, at) => <li key={name}>
+          <button type="button" aria-current={at === current}
+            onMouseMove={(event) => {
+              if (event.clientX === pointer.current.x && event.clientY === pointer.current.y) return;
+              pointer.current = { x: event.clientX, y: event.clientY };
+              setIndex(at);
+            }}
+            onClick={() => { setValue(`${parent}${name}/`); input.current?.focus(); }}>{name}/</button>
         </li>)}
       </ul>}
-      <div className="codex-prompt-hint">{busy ? '正在连接…' : 'Enter 打开 · Tab 补全'}</div>
-    </form>
+    </div>
   </div>;
 }
 

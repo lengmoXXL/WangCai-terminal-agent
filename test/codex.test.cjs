@@ -93,14 +93,12 @@ test('a local codex workspace completes directories from the local home', { time
   await close();
 }));
 
-test('a codex workspace opens its directory through a custom codex command', { timeout: 180000 }, () => withHome('wangcai-codex-custom', {}, async ({ home, open }) => {
-  mkdirSync(join(home, 'project'), { recursive: true });
-  // A stand-in for codex: the daemon call answers with a socket, the TUI call just stays up.
+// A plugin whose codex is a stand-in: the daemon call answers with a socket of its own, the TUI call just stays up.
+const fakeCodex = (home, socket) => {
   const mock = join(home, 'fake-codex');
-  writeFileSync(mock, '#!/bin/bash\nif [ "$1" = "app-server" ]; then printf \'{"socketPath":"/tmp/wangcai-fake-codex.sock"}\'; else sleep 30; fi\n');
+  writeFileSync(mock, `#!/bin/bash\nif [ "$1" = "app-server" ]; then printf '{"socketPath":"${socket}"}'; else sleep 30; fi\n`);
   chmodSync(mock, 0o755);
-  const init = join(home, '.config/wangcai/init.ts');
-  writeFileSync(init, `
+  writeFileSync(join(home, '.config/wangcai/init.ts'), `
     export default {
       workspaces: [
         { id: 'terminal-agent', directory: ${JSON.stringify(pluginDirectory('terminal-agent'))}, config: { codex: { enabled: true, command: ${JSON.stringify(mock)}, remoteCommand: ${JSON.stringify(mock)} } } },
@@ -108,6 +106,11 @@ test('a codex workspace opens its directory through a custom codex command', { t
       tabs: [],
     };
   `);
+};
+
+test('a codex workspace opens its directory through a custom codex command', { timeout: 180000 }, () => withHome('wangcai-codex-custom', {}, async ({ home, open }) => {
+  mkdirSync(join(home, 'project'), { recursive: true });
+  fakeCodex(home, '/tmp/wangcai-fake-codex.sock');
   const { page, close } = await open();
   await openWorkspaceMenu(page);
   const menu = page.locator('#workspace-row-menu');
@@ -117,6 +120,52 @@ test('a codex workspace opens its directory through a custom codex command', { t
   await prompt.locator('input').fill('~/project');
   await page.keyboard.press('Enter');
   await until(() => storedWorkspace(home).cwd === join(home, 'project'));
+  await close();
+}));
+
+test('the arrow keys choose a directory and Enter opens the one they are on', { timeout: 180000 }, () => withHome('wangcai-codex-arrows', {}, async ({ home, open }) => {
+  for (const name of ['alpha', 'beta']) mkdirSync(join(home, name));
+  fakeCodex(home, '/tmp/wangcai-fake-codex-arrows.sock');
+  const { page, close } = await open();
+  await openWorkspaceMenu(page);
+  await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 codex + 本机' }).click();
+  const rows = page.locator('.codex-prompt .codex-prompt-list button');
+  await rows.first().waitFor();
+  const on = () => rows.evaluateAll((list) => list.findIndex((one) => one.getAttribute('aria-current') === 'true'));
+  assert.equal(await on(), 0, 'the first row is the one the keys are on');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await on(), 0, 'the first row holds');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await on(), 1, 'the next row is the one the keys are on');
+  const second = (await rows.nth(1).textContent()).replace('/', '');
+  await page.keyboard.press('Enter');
+  await until(() => storedWorkspace(home).cwd === join(home, second));
+  await close();
+}));
+
+test('the keys keep their row while a list that scrolls moves under the pointer', { timeout: 180000 }, () => withHome('wangcai-codex-scroll', {}, async ({ home, open }) => {
+  // More directories than the list is tall, so that moving down scrolls it.
+  for (let at = 0; at < 20; at++) mkdirSync(join(home, `dir-${String(at).padStart(2, '0')}`));
+  const init = join(home, '.config/wangcai/init.ts');
+  writeFileSync(init, `
+    export default {
+      workspaces: [
+        { id: 'terminal-agent', directory: ${JSON.stringify(pluginDirectory('terminal-agent'))}, config: { codex: { enabled: true } } },
+      ],
+      tabs: [],
+    };
+  `);
+  const { page, close } = await open();
+  await openWorkspaceMenu(page);
+  await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 codex + 本机' }).click();
+  const rows = page.locator('.codex-prompt .codex-prompt-list button');
+  await rows.filter({ hasText: 'dir-19/' }).waitFor();
+  const on = () => rows.evaluateAll((list) => list.findIndex((one) => one.getAttribute('aria-current') === 'true'));
+  const third = await rows.nth(2).boundingBox();
+  await page.mouse.move(third.x + third.width / 2, third.y + third.height / 2);
+  assert.equal(await on(), 2, 'the row the pointer comes to is the one the keys are on');
+  for (let at = 0; at < 12; at++) await page.keyboard.press('ArrowDown');
+  assert.equal(await on(), 14, 'the keys keep their row while the list scrolls under the pointer');
   await close();
 }));
 
