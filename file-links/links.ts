@@ -3,6 +3,7 @@ import type { FileClick } from '@lengmoxxl/sdk';
 import type { MachinePath } from '../shared';
 
 type FileLocation = Pick<FileClick, 'path' | 'line' | 'column'>;
+type Reading = FileLocation & { covered: number };
 
 // The line suffix is one standard form: `:34`, or a range `:334-234` whose end is consumed but not
 // kept — only the start line is recorded.
@@ -23,7 +24,7 @@ function readTail(text: string): FileLocation {
  * start, the path spans: the line suffix and the punctuation printed after it are not part of it. A `file://`
  * address is read as a path of its own, which leaves nothing to tell apart, so it is covered whole.
  */
-export function fileLocation(text: string): (FileLocation & { covered: number }) | undefined {
+export function fileLocation(text: string): Reading | undefined {
   if (text.startsWith('file://')) {
     // A URL escapes the spaces a plain path cannot hold, so it is read as a path of its own.
     try { return { ...readTail(decodeURIComponent(new URL(text).pathname)), covered: text.length }; } catch { return; }
@@ -54,7 +55,7 @@ interface LinkTargets {
 const wave = (color = '#ffffff') =>
   `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='6' height='3'><path d='M0 2 Q1.5 0.5 3 2 T6 2' fill='none' stroke='${color}' stroke-width='1'/></svg>`)}")`;
 
-// One decoration per run of visible characters a link is made of, so the blank cells and the text printed
+// One decoration per run of visible characters a link's path spans, so the blank cells and the text printed
 // around a path stay unmarked. Decorations anchor to buffer lines and follow scroll and resize on their own,
 // whichever renderer draws the terminal.
 function wavyUnderline(term: Terminal) {
@@ -161,11 +162,11 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
     return Object.fromEntries(wanted.map(path => [path, probed.get(path)]));
   };
 
-  // A hover reads its own row and the rows below it. Every run of visible characters is read as a path, and a
-  // row below may carry the rest of one a printer cut in two: a run is joined onto the path so far for as long
-  // as some file or directory starts with what is joined. The deepest chain that ends in a path the machine
-  // holds is the link, and a chain only ever starts on the hovered row, so a link shows where it starts and
-  // nowhere else.
+  // A hover reads its own row and the rows below it. A row below may carry the rest of what a printer cut in two: a run
+  // is joined onto the text so far, as it is printed, for as long as some file or directory starts with the path that
+  // text names once the punctuation and the line number are taken off. The deepest chain that ends in a path the machine
+  // holds is the link, and a chain only ever starts on the hovered row, so a link shows where it starts and nowhere
+  // else.
   const search = async (y: number, row: Row) => {
     const rows = new Map<number, Row | undefined>([[y - 1, row]]);
     const rowAt = (at: number) => {
@@ -173,41 +174,40 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
       return rows.get(at);
     };
 
-    const deepen = async (path: string, at: number, parts: Part[], found: MachinePath): Promise<Chain | undefined> => {
-      const best = found.exists ? { parts, found } : undefined;
+    const deepen = async (parts: Part[], at: number, location: Reading, found: MachinePath): Promise<Chain | undefined> => {
+      // What the rows read so far say together, as they are printed.
+      const text = parts.map(part => part.text).join('');
+      const best = found.exists ? { parts, found, text, location } : undefined;
       const next = rowAt(at + 1);
       if (!next) return best;
       const kids = next.fragments.flatMap(fragment => {
-        const read = fileLocation(fragment.text)?.path;
-        const joined = read === undefined ? undefined : joinPath(path, read);
-        return joined !== undefined && joined.length <= maxPathLength ? [{ fragment, path: joined }] : [];
+        const read = fileLocation(text + fragment.text);
+        return read !== undefined && read.path.length <= maxPathLength ? [{ fragment, location: read }] : [];
       });
       if (!kids.length) return best;
-      const answers = await probe(kids.map(kid => kid.path));
+      const answers = await probe(kids.map(kid => kid.location.path));
       let deepest = best;
       for (const kid of kids) {
-        const kidFound = answers[kid.path];
+        const kidFound = answers[kid.location.path];
         if (!kidFound) continue;
-        const deeper = await deepen(kid.path, at + 1, [...parts, { row: at + 1, start: kid.fragment.start, text: kid.fragment.text }], kidFound);
+        const deeper = await deepen([...parts, { row: at + 1, start: kid.fragment.start, text: kid.fragment.text }], at + 1, kid.location, kidFound);
         if (deeper && (!deepest || deeper.parts.length > deepest.parts.length)) deepest = deeper;
       }
       return deepest;
     };
 
     const roots = row.fragments.flatMap(fragment => {
-      const path = fileLocation(fragment.text)?.path;
-      return path !== undefined && path.length <= maxPathLength ? [{ fragment, path }] : [];
+      const read = fileLocation(fragment.text);
+      return read !== undefined && read.path.length <= maxPathLength ? [{ fragment, location: read }] : [];
     });
-    const answers = await probe(roots.map(root => root.path));
+    const answers = await probe(roots.map(root => root.location.path));
     const candidates: Candidate[] = [];
     for (const root of roots) {
-      const found = answers[root.path];
+      const found = answers[root.location.path];
       if (!found) continue;
-      const chain = await deepen(root.path, y - 1, [{ row: y - 1, start: root.fragment.start, text: root.fragment.text }], found);
+      const chain = await deepen([{ row: y - 1, start: root.fragment.start, text: root.fragment.text }], y - 1, root.location, found);
       if (!chain) continue;
-      const text = chain.parts.map(part => part.text).join('');
-      const location = fileLocation(text);
-      candidates.push({ parts: chain.parts, text, abs: chain.found.path, line: location?.line, column: location?.column });
+      candidates.push({ parts: chain.parts, text: chain.text, abs: chain.found.path, location: chain.location });
     }
     const texts = [...rows.keys()].sort((a, b) => a - b).filter(at => rows.get(at)).map(at => rows.get(at)!.text);
     return { rows: texts, candidates };
@@ -218,15 +218,18 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
 
   const emit = (candidates: Candidate[], callback: (links: ILink[]) => void) => {
     callback(candidates.map(candidate => {
-      // The link covers the whole run, so a pointer anywhere on it opens the path; the wavy line stops where the
-      // path does, before the punctuation printed after it.
+      // The link covers the whole text, so a pointer anywhere on it opens the path; the wavy line stops where the
+      // path does, before the line number and the punctuation printed after it.
+      const location = candidate.location;
+      let offset = 0;
       const parts = candidate.parts.map(part => {
         const position = cellWalker(term, part.row);
-        // Every part is a run that read as a path when the search took it, and this reads the same text again.
-        const covered = fileLocation(part.text)!.covered;
         const start = position(part.start);
+        // The path spans the first `covered` characters of the text, of which the row's part holds its own share.
+        const here = Math.min(location.covered - offset, part.text.length);
+        offset += part.text.length;
         return {
-          mark: { start, end: position(part.start + covered - 1, true) },
+          mark: here > 0 ? { start, end: position(part.start + here - 1, true) } : undefined,
           range: { start, end: position(part.start + part.text.length - 1, true) },
         };
       });
@@ -234,10 +237,11 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
         range: { start: parts[0].range.start, end: parts[parts.length - 1].range.end },
         text: candidate.text,
         decorations: { underline: false, pointerCursor: command },
-        hover: () => { hovered = { link, parts: parts.map(part => part.mark) }; refresh(); },
+        hover: () => { hovered = { link, parts: parts.flatMap(part => part.mark ? [part.mark] : []) }; refresh(); },
         leave: () => { if (hovered?.link === link) { hovered = undefined; refresh(); } },
+        // The line the text points at is read from the text itself, so the event carries what the path points at.
         activate: (event: MouseEvent) => {
-          if (event.metaKey) targets.activate(candidate.abs, candidate.line, candidate.column);
+          if (event.metaKey) targets.activate(candidate.abs, location.line, location.column);
         },
       };
       return link;
@@ -269,12 +273,8 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
 
 type Row = { text: string; fragments: { text: string; start: number }[] };
 type Part = { row: number; start: number; text: string };
-type Chain = { parts: Part[]; found: MachinePath };
-type Candidate = { parts: Part[]; text: string; abs: string; line?: number; column?: number };
-
-// The separator a row was cut after is not doubled when the row below carries the rest of the path.
-const joinPath = (left: string, right: string) =>
-  left.endsWith('/') && right.startsWith('/') ? left + right.slice(1) : left + right;
+type Chain = { parts: Part[]; found: MachinePath; text: string; location: Reading };
+type Candidate = { parts: Part[]; text: string; abs: string; location: Reading };
 
 // One row of output, cut into the runs of visible characters it holds, as the text of each run and where it
 // starts in the row.

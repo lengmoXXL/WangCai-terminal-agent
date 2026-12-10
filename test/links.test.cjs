@@ -294,6 +294,28 @@ test('the deepest reading of a wrapped path wins over a shorter one that also ex
   assert.deepEqual(await links(2), [], 'and the row that carries the rest of it holds no path of its own');
 });
 
+test('a line suffix a wrap cuts in two is joined back to the path it follows', async (t) => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const term = new Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+  t.after(() => term.dispose());
+  let provider;
+  term.registerLinkProvider = (one) => { provider = one; return { dispose() {} }; };
+  const clicks = [];
+  registerFileLinks(term, {
+    resolve: machine(new Set(['src/main.ts'])),
+    activate: (...location) => clicks.push(location),
+  });
+  // The row ends inside the suffix: the colon stays on the first row, the range and the full stop are on the second.
+  await new Promise((resolve) => term.write(['src/main.ts:', '34-56.'].join('\r\n'), resolve));
+  const links = (row) => new Promise((resolve) => provider.provideLinks(row, resolve));
+  const [link] = await links(1);
+  assert.equal(link?.text, 'src/main.ts:34-56.', 'the suffix is joined back as it is printed');
+  assert.deepEqual(link.range, { start: { x: 1, y: 1 }, end: { x: 6, y: 2 } }, 'and the link covers both rows');
+  link.activate({ metaKey: true });
+  assert.deepEqual(clicks, [['src/main.ts', 34, undefined]], 'the event carries the line the suffix starts at');
+  assert.deepEqual(await links(2), [], 'the row that carries the rest of it holds no path of its own');
+});
+
 test('the punctuation printed after a path is not part of it', async (t) => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const term = new Terminal({ cols: 60, rows: 10, allowProposedApi: true });
@@ -491,6 +513,25 @@ test('the wavy line stops before the punctuation printed after a path', { timeou
   await hover(page, 0, path.length + 4);
   await until(async () => (await marks()).length === 1);
   assert.deepEqual(await marks(), [path], 'and the pointer on the comma finds the same link');
+  await page.keyboard.up('Meta');
+}));
+
+test('the wavy line stops where the path does when a wrap cuts the line suffix in two', { timeout: 180000 }, () => withHome('wangcai-links-suffix', lists, async ({ home, open }) => {
+  const { page } = await open();
+  const path = 'src/main.ts';
+  mkdirSync(join(home, 'src'), { recursive: true });
+  writeFileSync(join(home, path), '');
+  await createWorkspace(page);
+  await run(page, 'stty -echo');
+  await run(page, `cd '${home}'`);
+  // The pad leaves the path one column short of the edge, so its colon ends the row and the wrap puts the rest of the suffix on the next.
+  await runUntilShown(page, `clear; printf '%*s' $(( $(tput cols) - ${path.length} - 1 )) ''; printf '%s\\n' '${path}:34-56'`, '34-56');
+  const marks = () => page.evaluate((selector) => [...document.querySelectorAll(`${selector} .file-link-wavy`)].map((one) => one.dataset.text), ACTIVE_TERMINAL);
+  const at = (await drawn(page)).rows[0].indexOf(path);
+  assert.ok(at > 0, 'the path is printed after the pad that puts it at the row edge');
+  await page.keyboard.down('Meta');
+  await until(async () => (await marks()).length > 0, { act: () => hover(page, 0, at + 2) });
+  assert.deepEqual(await marks(), [path], 'the wavy covers the path and not the rest of the suffix on the next row');
   await page.keyboard.up('Meta');
 }));
 
