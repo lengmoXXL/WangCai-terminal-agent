@@ -83,8 +83,12 @@ export async function activate(context: MainContext) {
   const machines = machineList(settings.machines, (message) => context.notify.warn(message));
   let workspaces: Workspace[] = [];
   let active: string | undefined;
-  const connections = new Map<string, MachineConnection>();
-  const pending = new Map<string, { controller: AbortController; result: Promise<MachineState> }>();
+  const lifetime = new AbortController();
+  const connections = new Map<string, {
+    ready: Promise<MachineConnection>;
+    node?: MachineConnection;
+    unsubscribe?: () => void;
+  }>();
   const states = new Map<string, MachineState>();
   const failures = new Map<string, string>();
   const handlers: (() => void)[] = [];
@@ -162,34 +166,32 @@ export async function activate(context: MainContext) {
   }
 
   function save() {
+    if (lifetime.signal.aborted) return;
     writeFileSync(`${path}.tmp`, JSON.stringify({ workspaces, ...(Object.keys(codexStored).length ? { codexServers: codexStored } : {}) }, null, 2));
     renameSync(`${path}.tmp`, path);
   }
 
-  function disconnect(id: string) {
-    pending.get(id)?.controller.abort();
-    pending.delete(id);
-    connections.get(id)?.disconnect();
-    connections.delete(id);
-  }
+  const nodeFor = (id: string) => connections.get(id)?.node;
 
-  async function open(id: string): Promise<MachineState> {
-    const connected = connections.get(id);
-    if (connected) return { ...connected.state, machineId: id };
-    const opening = pending.get(id);
-    if (opening) return opening.result;
+  async function open(id: string): Promise<MachineConnection> {
+    lifetime.signal.throwIfAborted();
+    const existing = connections.get(id);
+    if (existing) return existing.ready;
     const machine = machines.find((machine) => machine.id === id);
     if (!machine) throw new Error('Unknown machine');
     const state: MachineState = { machineId: id, status: 'connecting', sessions: states.get(id)?.sessions ?? [], generation: 0 };
-    states.set(id, state);
-    context.ui.publish('state', state);
-    const controller = new AbortController();
-    const result = (async () => {
+    // Register the pending connection before connect can fail synchronously or publish state.
+    const ready = Promise.resolve().then(async () => {
       try {
-        const node = await context.connect(machine, controller.signal);
-        if (controller.signal.aborted) { node.disconnect(); throw new Error('Connection cancelled'); }
-        connections.set(id, node);
-        node.onState((value) => {
+        lifetime.signal.throwIfAborted();
+        const node = await context.connect(machine, lifetime.signal);
+        if (lifetime.signal.aborted) {
+          node.disconnect();
+          lifetime.signal.throwIfAborted();
+        }
+        const connection = connections.get(id)!;
+        connection.node = node;
+        connection.unsubscribe = node.onState((value) => {
           const previous = states.get(id);
           const state = { ...value, machineId: id };
           states.set(id, state);
@@ -199,19 +201,21 @@ export async function activate(context: MainContext) {
           }
           void announce();
         });
-        return { ...node.state, machineId: id };
+        return node;
       } catch (error) {
-        if (controller.signal.aborted) throw error;
-        const failed: MachineState = { ...state, status: 'disconnected', error: String(error) };
-        states.set(id, failed);
-        context.ui.publish('state', failed);
+        connections.delete(id);
+        if (!lifetime.signal.aborted) {
+          const failed: MachineState = { ...state, status: 'disconnected', error: String(error) };
+          states.set(id, failed);
+          context.ui.publish('state', failed);
+        }
         throw error;
-      } finally {
-        if (pending.get(id)?.controller === controller) pending.delete(id);
       }
-    })();
-    pending.set(id, { controller, result });
-    return result;
+    });
+    connections.set(id, { ready });
+    states.set(id, state);
+    context.ui.publish('state', state);
+    return ready;
   }
 
   /** What the sidebar calls a workspace: the name it was given, or where it sits in the list. */
@@ -249,7 +253,7 @@ export async function activate(context: MainContext) {
     const result = (async () => {
       // The default managed daemon is durable and shared; starting it is idempotent and reports its control socket.
       // The host injects the machine's environment with its variables expanded; passing it raw here would override that.
-      const started = await connections.get(machine.id)!.subprocess.exec(settings.codex.remoteCommand, ['app-server', 'daemon', 'start'], { cwd: '/' });
+      const started = await nodeFor(machine.id)!.subprocess.exec(settings.codex.remoteCommand, ['app-server', 'daemon', 'start'], { cwd: '/' });
       const socketPath = started.code === 0 ? (JSON.parse(started.stdout.toString()) as { socketPath?: string }).socketPath : undefined;
       if (!socketPath) throw new Error(started.stderr.toString().trim() || 'codex daemon 未返回 socket');
       if (!machine.host) {
@@ -268,10 +272,12 @@ export async function activate(context: MainContext) {
       // Keep the endpoint the TUI was launched with. A colon in a host name would split ssh's -L argument.
       const localSocket = stored?.localSocket ?? join(context.host.dataDirectory, `codex-${machine.id.replace(/:/g, '_')}.sock`);
       if (existsSync(localSocket)) unlinkSync(localSocket);
+      lifetime.signal.throwIfAborted();
       const forward = await local.pty.create(undefined, { cwd: '/', label: `${machine.name} - codex ssh` });
       const server = { localSocket, forwardId: forward.id, remoteSocket: socketPath };
       codexStored[machine.id] = server;
       try {
+        lifetime.signal.throwIfAborted();
         // Save the terminal's ID before startup waits, so the next window can find it even if this one quits.
         save();
         const pty = await local.pty.attach(forward.id);
@@ -285,6 +291,7 @@ export async function activate(context: MainContext) {
         await pty.write(`exec ssh ${args.map(quote).join(' ')}\n`);
         const deadline = Date.now() + 30_000;
         while (!(await forwardListening(localSocket))) {
+          lifetime.signal.throwIfAborted();
           if (Date.now() > deadline || local.state.sessions.some((session) => session.id === forward.id && session.exit_code !== null)) {
             throw new Error(output.trim() || 'codex app-server 未就绪');
           }
@@ -320,7 +327,7 @@ export async function activate(context: MainContext) {
       codexLive.delete(machineId);
       return;
     }
-    const local = connections.get('local');
+    const local = nodeFor('local');
     if (!local) return;
     const sessions = await local.pty.list();
     if (hasCodexWorkspace(machineId) || codexStored[machineId] !== stored) return;
@@ -334,9 +341,9 @@ export async function activate(context: MainContext) {
   async function ensureCodex(workspace: Workspace) {
     if (!workspace.cwd) return;
     const machine = machines.find((item) => item.id === workspace.machineId)!;
+    // A shutdown while joining the workspace connection must still prevent opening the local TUI.
     await open(machine.id);
-    await open('local');
-    const node = connections.get('local')!;
+    const node = await open('local');
     const sessions = await node.pty.list();
     if (!workspaces.includes(workspace)) return;
     const session = sessions.find((item) => item.id === workspace.sessionId);
@@ -344,14 +351,10 @@ export async function activate(context: MainContext) {
     // The TUI is daemon-held: if it survived, rejoin it; the forward is re-established at the same socket, so it reconnects.
     if (!workspaces.includes(workspace) || session?.exit_code === null) return;
     if (workspace.sessionId !== undefined) await node.pty.close(workspace.sessionId).catch(() => {});
-    const created = await node.pty.create({ rows: 24, cols: 80 }, { label: `${nameOf(workspace)} - codex` });
-    if (!workspaces.includes(workspace)) {
-      await node.pty.close(created.id).catch(() => {});
-      return;
-    }
-    workspace.sessionId = created.id;
+    const sessionId = await startTerminal(workspace, node);
+    if (!sessionId) return;
     const args = settings.codex.args.filter((arg): arg is string => typeof arg === 'string');
-    const pty = await node.pty.attach(created.id);
+    const pty = await node.pty.attach(sessionId);
     // exec replaces the shell, so the session exits when codex does.
     await pty.write(`exec ${settings.codex.command} --remote ${quote(`unix://${server.localSocket}`)} --cd ${quote(workspace.cwd)}${args.map((arg) => ` ${quote(arg)}`).join(' ')}\n`);
     await pty.detach();
@@ -361,24 +364,49 @@ export async function activate(context: MainContext) {
   async function openCodex(workspace: Workspace, given: string) {
     const trimmed = given.trim();
     if (!trimmed) throw new Error('请输入工作目录');
-    const node = connections.get(workspace.machineId)!;
-    const path = await machinePath(workspace.machineId, trimmed);
+    const node = nodeFor(workspace.machineId)!;
+    const path = await machinePath(workspace.machineId, node, trimmed);
     if (!(await node.fs.stat(path))?.isDirectory) throw new Error(`目录不存在: ${path}`);
     workspace.cwd = path;
     if (!workspace.manual) workspace.name = posix.basename(workspace.cwd) || '/';
     await ensure(workspace);
   }
 
-  /** A workspace needs a live terminal on a connected machine; a dead or missing one is replaced. */
-  async function ensure(workspace: Workspace) {
-    if (workspace.type === 'codex') return ensureCodex(workspace);
-    const node = connections.get(workspace.machineId)!;
+  const startingTerminals = new Map<string, Promise<void>>();
+  const canStart = (workspace: Workspace) => !lifetime.signal.aborted && workspaces.includes(workspace);
+
+  function ensure(workspace: Workspace) {
+    if (!canStart(workspace)) return;
+    const starting = startingTerminals.get(workspace.id);
+    if (starting) return starting;
+    const result = workspace.type === 'codex' ? ensureCodex(workspace) : ensureShell(workspace);
+    startingTerminals.set(workspace.id, result);
+    const clear = () => startingTerminals.delete(workspace.id);
+    void result.then(clear, clear);
+    return result;
+  }
+
+  /** Keep a running shell, or replace it in the last directory the workspace recorded. */
+  async function ensureShell(workspace: Workspace) {
+    const node = nodeFor(workspace.machineId)!;
     const session = workspace.sessionId === undefined ? undefined : (await node.pty.list()).find((item) => item.id === workspace.sessionId);
-    if (session && session.exit_code === null) return;
+    if (session?.exit_code === null) return;
     if (workspace.sessionId !== undefined) await node.pty.close(workspace.sessionId).catch(() => {});
     // A cwd that is not a directory fails the create outright.
     const cwd = workspace.cwd && (await node.fs.stat(workspace.cwd))?.isDirectory ? workspace.cwd : undefined;
-    workspace.sessionId = (await node.pty.create({ rows: 24, cols: 80 }, { cwd, label: `${nameOf(workspace)} - agent` })).id;
+    await startTerminal(workspace, node, cwd);
+  }
+
+  async function startTerminal(workspace: Workspace, node: MachineConnection, cwd?: string) {
+    if (!canStart(workspace)) return;
+    const kind = workspace.type === 'codex' ? 'codex' : 'agent';
+    const created = await node.pty.create({ rows: 24, cols: 80 }, { cwd, label: `${nameOf(workspace)} - ${kind}` });
+    if (!canStart(workspace)) {
+      await node.pty.close(created.id).catch(() => {});
+      return;
+    }
+    workspace.sessionId = created.id;
+    return created.id;
   }
 
   function sessionFor(workspace: Workspace) {
@@ -407,6 +435,7 @@ export async function activate(context: MainContext) {
   let announcedFront: { shape: string; workspaceId?: string; cwd?: string | null } | undefined;
   // The window draws the list from this, and the tab views follow whichever workspace is in front.
   async function announce(forceFront = false) {
+    if (lifetime.signal.aborted) return;
     context.ui.publish('config', { workspaces, active });
     // The front decides what each row draws, so every row is worked out again here.
     for (const workspace of workspaces) reportStatus(workspace.id);
@@ -416,6 +445,7 @@ export async function activate(context: MainContext) {
       announced = shape;
       await context.global.publish('workspaces', list);
     }
+    if (lifetime.signal.aborted) return;
     const workspace = workspaces.find((item) => item.id === active);
     const machine = workspace && machines.find((machine) => machine.id === workspace.machineId);
     const session = workspace && sessionFor(workspace);
@@ -434,7 +464,7 @@ export async function activate(context: MainContext) {
   function hostOf(sessionId: string) {
     const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
     const machine = machines.find((machine) => machine.id === workspace?.machineId);
-    const node = machine && connections.get(machine.id);
+    const node = machine && nodeFor(machine.id);
     if (!machine || !node) return undefined;
     return { machine, node };
   }
@@ -467,8 +497,8 @@ export async function activate(context: MainContext) {
   }
 
   /** Interpret a typed directory on the machine: expand ~ and resolve against its home, so opening and completion read it the same way. */
-  async function machinePath(machineId: string, input: string): Promise<string> {
-    const home = await homeOf(machineId, connections.get(machineId)!);
+  async function machinePath(machineId: string, node: MachineConnection, input: string) {
+    const home = await homeOf(machineId, node);
     const expanded = input === '~' && home ? home : input.startsWith('~/') && home ? posix.join(home, input.slice(2)) : input;
     return posix.resolve(home || '/', expanded);
   }
@@ -477,7 +507,7 @@ export async function activate(context: MainContext) {
   // was opened with on its machine, a shell workspace is wherever its shell is. Undefined when unreadable.
   type Location = { node: MachineConnection; cwd: string; sessionId?: string; generation?: number };
   async function located(workspace: Workspace): Promise<Location | undefined> {
-    const node = connections.get(workspace.machineId);
+    const node = nodeFor(workspace.machineId);
     if (!node) return undefined;
     const sessionId = workspace.sessionId;
     if (workspace.type === 'codex') return workspace.cwd ? { node, cwd: workspace.cwd, sessionId } : undefined;
@@ -489,7 +519,7 @@ export async function activate(context: MainContext) {
 
   function locationIsCurrent(workspace: Workspace, at: Location) {
     const { status, generation } = at.node.state;
-    return workspace.sessionId === at.sessionId && connections.get(workspace.machineId) === at.node && workspaces.includes(workspace)
+    return workspace.sessionId === at.sessionId && nodeFor(workspace.machineId) === at.node && workspaces.includes(workspace)
       && (at.generation === undefined || (status === 'connected' && generation === at.generation));
   }
 
@@ -600,29 +630,23 @@ export async function activate(context: MainContext) {
     const machineId = key.startsWith('codex:') ? key.slice('codex:'.length) : key;
     const machine = machines.find((item) => item.id === machineId);
     if (!machine) throw new Error('Unknown machine');
-    // A codex workspace without a directory waits for the pane's prompt instead of connecting now.
-    if (codex && !cwd) {
-      const workspace: Workspace = { id: randomUUID(), machineId: machine.id, type: 'codex', name: `codex + ${machine.name}` };
-      workspaces.push(workspace);
-      active = workspace.id;
-      save();
-      await announce();
-      return { id: workspace.id };
-    }
-    try {
-      await open(machine.id);
-      failures.delete(machine.id);
-    } catch (error) {
-      failures.set(machine.id, error instanceof Error ? error.message : String(error));
-      throw error;
+    // Without a directory, Codex waits for the pane's prompt before connecting.
+    if (!codex || cwd) {
+      try {
+        await open(machine.id);
+        failures.delete(machine.id);
+      } catch (error) {
+        failures.set(machine.id, error instanceof Error ? error.message : String(error));
+        throw error;
+      }
     }
     const workspace: Workspace = codex
       ? { id: randomUUID(), machineId: machine.id, type: 'codex', name: `codex + ${machine.name}` }
       : { id: randomUUID(), machineId: machine.id, cwd };
     workspaces.push(workspace);
     active = workspace.id;
-    if (codex) await openCodex(workspace, cwd!);
-    else await ensure(workspace);
+    if (!codex) await ensure(workspace);
+    else if (cwd) await openCodex(workspace, cwd);
     save();
     await announce();
     return { id: workspace.id };
@@ -639,8 +663,9 @@ export async function activate(context: MainContext) {
     const workspace = workspaces.find((item) => item.id === id);
     if (!workspace || workspace.type !== 'codex') return [];
     await open(workspace.machineId);
-    const node = connections.get(workspace.machineId)!;
-    const entries = await node.fs.readDirectory(await machinePath(workspace.machineId, path)).catch(() => []);
+    // The plugin can release its reference before the connection promise resumes.
+    const node = nodeFor(workspace.machineId)!;
+    const entries = await node.fs.readDirectory(await machinePath(workspace.machineId, node, path)).catch(() => []);
     return entries.filter((entry) => entry.isDirectory).map((entry) => entry.name);
   }));
   handlers.push(context.ui.handle('workspace-select', async ({ id }: { id: string }) => {
@@ -668,7 +693,7 @@ export async function activate(context: MainContext) {
     }
     workspaces = workspaces.filter((item) => item.id !== id);
     if (workspace.sessionId !== undefined) {
-      await connections.get(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {});
+      await nodeFor(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {});
     }
     agentStates.delete(id);
     forget('workspace-status', id);
@@ -709,17 +734,21 @@ export async function activate(context: MainContext) {
     void announce(true);
   }));
   handlers.push(context.ui.handle('address', ({ machineId }: { machineId: string }) => {
-    const node = connections.get(machineId);
+    const node = nodeFor(machineId);
     if (!node) throw new Error('Machine is not connected');
     return `ws://localhost:${node.port}`;
   }));
   if (Object.keys(codexStored).some((id) => !hasCodexWorkspace(id))) void open('local').catch(() => {});
-  return () => {
+  return async () => {
     clearInterval(followTimer);
     clearInterval(gitTimer);
     for (const timer of quietTimers.values()) clearTimeout(timer);
     quietTimers.clear();
     for (const remove of handlers) remove();
-    for (const id of new Set([...connections.keys(), ...pending.keys()])) disconnect(id);
+    lifetime.abort();
+    for (const { unsubscribe } of connections.values()) unsubscribe?.();
+    if (startingTerminals.size) await Promise.allSettled(startingTerminals.values());
+    for (const { node } of connections.values()) node?.disconnect();
+    connections.clear();
   };
 }
