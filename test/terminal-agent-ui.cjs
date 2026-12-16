@@ -23,12 +23,9 @@ const run = async (page, line) => {
   await page.keyboard.press('Enter');
 };
 
-/** Opens a view in the sidebar, showing the sidebar first when it is off screen. */
+/** Opens a view in the sidebar; the permanent tab is drawn once a workspace is in front. */
 const openView = async (page, name) => {
-  const newTab = page.getByRole('button', { name: '新建侧栏标签页' });
-  if (!(await newTab.isVisible())) await page.getByRole('button', { name: '切换右侧栏' }).click();
-  await newTab.click();
-  await page.locator('#view-menu').getByRole('button', { name, exact: true }).click();
+  await page.getByRole('tablist', { name: '侧栏标签页' }).getByRole('tab', { name, exact: true }).click();
 };
 
 // The terminal's DOM rows supply the screen text for these cases.

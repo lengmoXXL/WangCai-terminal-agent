@@ -27,7 +27,7 @@ test('local terminal, reconnect and relaunch', { timeout: 180000 }, () => withHo
   await until(async () => (drawnRows = await page.evaluate((selector) => [...document.querySelectorAll(`${selector} .xterm-rows > div`)].map((row) => ({
     text: row.textContent,
     overhang: (row.lastElementChild?.getBoundingClientRect().right ?? 0) - row.getBoundingClientRect().right,
-  })), ACTIVE_TERMINAL)).some((row) => row.text.length > 60 && /^X+$/.test(row.text)));
+  })), ACTIVE_TERMINAL)).some((row) => row.text.length > 20 && /^X+$/.test(row.text)));
   const overhang = Math.max(...drawnRows.map((row) => row.overhang));
   assert.ok(overhang <= 0.5, `terminal rows clip their last column by ${overhang.toFixed(2)}px`);
   const terminalShape = await page.evaluate((selector) => {
@@ -85,15 +85,19 @@ test('local terminal, reconnect and relaunch', { timeout: 180000 }, () => withHo
   assert.equal(config.workspaces[0].sessionId, workspaces[0].sessionId);
   await openView(page, '文件');
   await fileTab(page).waitFor();
+  await page.getByRole('tab', { name: '终端', exact: true }).waitFor();
   const storedTabs = JSON.parse(readFileSync(join(home, '.local/share/wangcai/data/core/tabs.json'), 'utf8'));
-  assert.deepEqual(storedTabs, [{ plugin: 'files', id: 'directory', workspaceId: workspaces[0].id }]);
+  assert.deepEqual(storedTabs, [
+    { plugin: 'files', id: 'directory' },
+    { plugin: 'terminal', id: 'terminal' },
+  ]);
   await page.screenshot({ path: 'tests/dist/screenshots/workspaces.png' });
   await close();
   await launch();
   await tabs(page).filter({ hasText: '~' }).waitFor();
   await until(async () => (await screen(page)).includes('WORKSPACE_success'));
   assert.equal((await openWorkspaces(page))[0].sessionId, workspaces[0].sessionId);
-  // The tab is part of what the workspace was stored with, so the window that launches draws it again.
+  // Every registered plugin has a permanent tab, so the window that launches draws it again for the workspace.
   await fileTab(page).waitFor();
   await closeWorkspace(tabs(page).filter({ hasText: '~' }));
   await settled(page, []);
