@@ -22,7 +22,26 @@ let frontSessionId: string | undefined;
 // Kept out of the pane's props: a theme in them would build the terminal again on a switch, and a terminal built again
 // loses the scrollback and the program's own drawing.
 let theme: Theme;
-const xtermTheme = (given: Theme) => ({ ...given, selectionBackground: given.selection });
+// xterm names the selection by its own word, and takes the rest of the tokens as they are. Unfocused, its block cursor
+// takes the editor's dim block instead of an outline: the cursor colour mixed with the background at 40%, with the
+// character kept in the foreground colour rather than hidden behind the accent.
+const inactiveCursor = (given: Theme) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext('2d', { willReadFrequently: true })!;
+  context.fillStyle = given.background;
+  context.fillRect(0, 0, 1, 1);
+  context.globalAlpha = 0.4;
+  context.fillStyle = given.cursor;
+  context.fillRect(0, 0, 1, 1);
+  const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r}, ${g}, ${b})`;
+};
+const xtermTheme = (given: Theme, focused = true) => ({
+  ...given,
+  selectionBackground: given.selection,
+  ...(!focused && { cursor: inactiveCursor(given), cursorAccent: given.foreground }),
+});
 
 const OUTPUT_REPORT = 250;
 
@@ -55,7 +74,8 @@ function TerminalPane({ context, session, active, connected, generation, profile
       scrollback: 10_000, cols: session.cols, rows: session.rows,
       // The file-link wavy line is drawn with registerDecoration, a proposed API.
       allowProposedApi: true,
-      theme: xtermTheme(theme),
+      cursorInactiveStyle: 'block',
+      theme: xtermTheme(theme, false),
     });
     const addon = new FitAddon();
     term.loadAddon(addon);
@@ -66,6 +86,14 @@ function TerminalPane({ context, session, active, connected, generation, profile
     // Command: on its own the click stays a click in the terminal.
     term.loadAddon(new WebLinksAddon((event, uri) => { if (event.metaKey) openAddress(uri); }));
     term.open(surface);
+    let focused = false;
+    let currentTheme = theme;
+    const applyTheme = () => { term.options.theme = xtermTheme(currentTheme, focused); };
+    const textarea = term.textarea!;
+    const onFocus = () => { focused = true; applyTheme(); };
+    const onBlur = () => { focused = false; applyTheme(); };
+    textarea.addEventListener('focus', onFocus);
+    textarea.addEventListener('blur', onBlur);
     const links = registerFileLinks(term, {
       resolve: (paths) => api.resolve(session.id, paths),
       activate: (path, line, column) => { void api.click(session.id, { path, line, column }).catch((error: Error) => context.notify.error(error.message)); },
@@ -267,13 +295,15 @@ function TerminalPane({ context, session, active, connected, generation, profile
       if (visible) webglTask = requestIdleCallback(loadWebgl);
     });
     shown.observe(surface);
-    const offTheme = context.global.subscribe<Theme>('theme', (next) => { term.options.theme = xtermTheme(next); });
+    const offTheme = context.global.subscribe<Theme>('theme', (next) => { currentTheme = next; applyTheme(); });
     return () => {
       alive = false;
       clearTimeout(retry);
       cancelAnimationFrame(frame);
       cancelIdleCallback(webglTask);
       surface.removeEventListener('paste', paste, true);
+      textarea.removeEventListener('focus', onFocus);
+      textarea.removeEventListener('blur', onBlur);
       input.dispose(); resize.dispose(); observer.disconnect(); shown.disconnect(); offTheme();
       scrollbar.dispose(); command.dispose(); links.dispose(); socket?.close();
       disposeWithWebgl(() => term.dispose());
