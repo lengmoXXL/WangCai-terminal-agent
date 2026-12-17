@@ -6,6 +6,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import type { Theme, WorkspaceActive } from '@lengmoxxl/sdk';
+import type { PluginBridge } from '@lengmoxxl/sdk/bridge';
 import type { UiContext } from '@lengmoxxl/sdk/channel';
 import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
@@ -42,6 +43,8 @@ const xtermTheme = (given: Theme, focused = true) => ({
   selectionBackground: given.selection,
   ...(!focused && { cursor: inactiveCursor(given), cursorAccent: given.foreground }),
 });
+
+declare global { interface Window { wangcai: PluginBridge } }
 
 const OUTPUT_REPORT = 250;
 // A window torn off for one workspace draws only that workspace, whatever the shared provider reports in front.
@@ -435,19 +438,23 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const [active, setActive] = useState<string | undefined>(pinned);
   const activeId = useRef<string | undefined>(pinned);
   const detached = useRef<string[]>([]);
+  const [detachedIds, setDetachedIds] = useState<string[]>([]);
+  const [detachedReady, setDetachedReady] = useState(pinned !== undefined);
   const clearedByDetach = useRef(false);
   const reopening = useRef(false);
 
   useEffect(() => {
     const off = api.onState((state) => setStates((states) => ({ ...states, [state.machineId]: state })));
+    const isDetached = (id: string | undefined) => id !== undefined && detached.current.includes(id);
     const apply = (next: Config) => {
       let nextActive: string | undefined;
       if (pinned) nextActive = pinned;
-      else if (next.active && !detached.current.includes(next.active)) {
+      else if (next.active && !isDetached(next.active)) {
         clearedByDetach.current = false;
         nextActive = next.active;
       } else {
-        nextActive = clearedByDetach.current ? undefined : activeId.current ?? next.active;
+        const current = activeId.current;
+        nextActive = clearedByDetach.current || isDetached(current) ? undefined : current;
       }
       activeId.current = nextActive;
       frontSessionId = next.workspaces.find((workspace) => workspace.id === nextActive)?.sessionId;
@@ -457,26 +464,41 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     };
     const offConfig = api.onConfig(apply);
     const offActive = context.global.subscribe<WorkspaceActive | null>('workspace:active', (value) => {
-      if (pinned || !value || detached.current.includes(value.workspaceId)) return;
+      if (pinned || !value || isDetached(value.workspaceId)) return;
       clearedByDetach.current = false;
       activeId.current = value.workspaceId;
       frontSessionId = value.sessionId;
       setActive(value.workspaceId);
     });
-    const offDetached = context.global.subscribe<string[]>('core:detached', (ids) => {
-      detached.current = Array.isArray(ids) ? ids : [];
+    let heardDetached = false;
+    const applyDetached = (ids: string[]) => {
+      const next = Array.isArray(ids) ? ids : [];
+      const changed = next.length !== detached.current.length || next.some((id, index) => id !== detached.current[index]);
+      detached.current = next;
       if (pinned) return;
+      if (changed) setDetachedIds(next);
+      setDetachedReady(true);
       const current = activeId.current;
-      if (!current || !detached.current.includes(current)) return;
+      if (!current || !next.includes(current)) return;
       clearedByDetach.current = true;
       activeId.current = undefined;
       frontSessionId = undefined;
       setActive(undefined);
+    };
+    const offDetached = context.global.subscribe<string[]>('core:detached', (ids) => {
+      heardDetached = true;
+      applyDetached(ids);
     });
+    let alive = true;
     // The window may mount after a machine is already connected: ask for what happened before it listened.
     void api.states().then((list) => setStates((states) => ({ ...Object.fromEntries(list.map((state) => [state.machineId, state])), ...states }))).catch((error: Error) => context.notify.error(error.message));
+    void api.detached().then((ids) => { if (alive && !heardDetached) applyDetached(ids); }).catch((error: Error) => {
+      if (!alive || heardDetached) return;
+      context.notify.error(error.message);
+      setDetachedReady(true);
+    });
     void api.config().then(apply).catch((error: Error) => { setConfigFailed(true); context.notify.error(error.message); });
-    return () => { off(); offConfig(); offActive(); offDetached(); };
+    return () => { alive = false; off(); offConfig(); offActive(); offDetached(); };
   }, [reload]);
   // The window says which workspace is in front; what runs in it is this plugin's business.
   const front = config?.workspaces.find((workspace) => workspace.id === active);
@@ -496,6 +518,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
   if (!config) return <div className="loading">{configFailed
     ? <button type="button" onClick={() => setReload((value) => value + 1)}>配置加载失败，点击重试</button>
     : '正在打开 旺财…'}</div>;
+  if (!pinned && !detachedReady) return <div className="terminal-area" />;
   const sessionFor = (workspace: Workspace) => (states[terminalMachineOf(workspace)]?.sessions ?? []).find((session) => session.id === workspace.sessionId);
   const frontSession = front ? sessionFor(front) : undefined;
   const exited = Boolean(front && frontSession && frontSession.exit_code !== null);
@@ -504,6 +527,10 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     reopening.current = true;
     void api.selectWorkspace(front.id).catch((error: Error) => context.notify.error(error.message)).finally(() => { reopening.current = false; });
   };
+  // A detached workspace is drawn in its own window; the main window keeps no terminal mounted or connected for it.
+  const listed = pinned
+    ? config.workspaces.filter((workspace) => workspace.id === pinned)
+    : config.workspaces.filter((workspace) => !detachedIds.includes(workspace.id));
   // The exited pane keeps the keys, so Enter is taken here before the terminal sees it; a focused button takes its own Enter.
   return <div className="terminal-area" onKeyDownCapture={(event) => {
     if (!exited || event.key !== 'Enter' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -512,7 +539,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     event.stopPropagation();
     reopen();
   }}>
-    {(pinned ? config.workspaces.filter((workspace) => workspace.id === pinned) : config.workspaces).map((workspace) => {
+    {listed.map((workspace) => {
       if (workspace.type === 'codex' && !workspace.cwd) {
         return workspace.id === active ? <CodexPrompt key={workspace.id} context={context} workspace={workspace} /> : null;
       }
@@ -547,6 +574,7 @@ export function mount(container: HTMLElement, context: UiContext) {
     address: (machineId) => context.ui.request('address', { machineId }),
     codexOpen: (id, cwd) => context.ui.request('codex-open', { id, cwd }),
     codexDirectories: (id, path) => context.ui.request('codex-directories', { id, path }),
+    detached: () => window.wangcai.call('detached') as Promise<string[]>,
     resolve: (sessionId, paths) => context.ui.request('resolve', { sessionId, paths }),
     image: (sessionId, dataUrl) => context.ui.request('image', { sessionId, dataUrl }),
     onConfig: (callback) => context.ui.subscribe('config', callback),

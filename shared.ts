@@ -24,6 +24,7 @@ export interface WangcaiAPI {
   address(machineId: string): Promise<string>;
   codexOpen(id: string, cwd: string): Promise<void>;
   codexDirectories(id: string, path: string): Promise<string[]>;
+  detached(): Promise<string[]>;
   resolve(sessionId: string, paths: string[]): Promise<Record<string, MachinePath>>;
   image(sessionId: string, dataUrl: string): Promise<string>;
   onConfig(callback: (config: Config) => void): () => void;
