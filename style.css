@@ -13,10 +13,10 @@
 .wangcai-terminal-agent .terminal-surface { flex: 1; min-height: 0; overflow: clip; isolation: isolate; }
 /* xterm rounds each row width but lays the glyphs out on the unrounded grid, so size rows to their content. */
 .wangcai-terminal-agent .terminal-surface .xterm-rows > div { width: max-content !important; }
-/* The grid is whole cells, which leaves less than one of them over on the right and at the bottom: the terminal takes
-   the pane's height and centres the grid in what is left, so the text sits evenly in the pane. */
+/* The grid is whole cells, which leaves less than one over in the pane: the terminal takes the pane's height and
+   centres the grid vertically, but pins it to the left so text stays put when the right sidebar opens or closes. */
 .wangcai-terminal-agent .terminal-surface .xterm { height: 100%; }
-.wangcai-terminal-agent .terminal-surface .xterm-scrollable-element { height: 100%; display: grid; place-content: center; }
+.wangcai-terminal-agent .terminal-surface .xterm-scrollable-element { height: 100%; display: grid; place-content: center start; }
 /* The viewport's native scrollbar would only steal the width the grid is sized for, and xterm draws none of its own. */
 .wangcai-terminal-agent .terminal-surface .xterm-viewport::-webkit-scrollbar { display: none; }
 /* The scrollbar is drawn over the grid, and is out of the way until the terminal scrolls. It follows the one xterm
