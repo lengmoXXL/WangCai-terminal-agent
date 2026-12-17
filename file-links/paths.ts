@@ -69,7 +69,7 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
       const path = posix.isAbsolute(location.path) ? posix.resolve(location.path) : posix.resolve(cwd, location.path);
       const stat = await host.node.fs.stat(path);
       if (!stat) return;
-      await context.global.publish('onclick', { type: stat.isDirectory ? 'directory' : 'file', machine: host.machine, ...location, path });
+      await context.window.publish('onclick', { type: stat.isDirectory ? 'directory' : 'file', machine: host.machine, ...location, path });
     }),
   ];
 }

@@ -47,6 +47,7 @@ async function provider(test) {
       publish: (topic, value) => { events.push({ topic, value }); },
     },
     global: { subscribe: () => () => {}, publish: async () => {} },
+    window: { subscribe: () => () => {}, publish: async () => {} },
     notify: { warn() {} },
   });
   test.after(async () => { await deactivate(); rmSync(dataDirectory, { recursive: true, force: true }); });

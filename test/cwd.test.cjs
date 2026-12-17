@@ -39,6 +39,7 @@ async function workspaceFixture(t) {
         if (topic === 'workspace:cwd') events.push([topic, value]);
       },
     },
+    window: { subscribe: () => () => {}, publish: async () => {} },
     log: { info() {}, warn() {}, error() {}, file: () => ({ info() {}, warn() {}, error() {} }) },
     notify: { info() {}, warn() {}, error() {} },
   });

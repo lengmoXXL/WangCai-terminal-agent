@@ -285,6 +285,7 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
       connect: async (machine) => machine.host ? remote : connect(),
       ui: { handle: (name, handler) => { handlers.set(name, handler); return () => handlers.delete(name); }, publish() {} },
       global: { subscribe: () => () => {}, publish: async () => {} },
+      window: { subscribe: () => () => {}, publish: async () => {} },
       log: { info() {}, warn() {}, error() {}, file: () => ({ info() {}, warn() {}, error() {} }) },
       notify: { info() {}, warn() {}, error() {} },
     });
