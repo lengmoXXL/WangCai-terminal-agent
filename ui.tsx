@@ -5,7 +5,7 @@ import { ClipboardAddon } from '@xterm/addon-clipboard';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
-import type { Theme } from '@lengmoxxl/sdk';
+import type { Theme, WorkspaceActive } from '@lengmoxxl/sdk';
 import type { UiContext } from '@lengmoxxl/sdk/channel';
 import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
@@ -44,6 +44,8 @@ const xtermTheme = (given: Theme, focused = true) => ({
 });
 
 const OUTPUT_REPORT = 250;
+// A window torn off for one workspace draws only that workspace, whatever the shared provider reports in front.
+const pinned = new URLSearchParams(location.search).get('detached') ?? undefined;
 
 const concat = (chunks: Uint8Array[]) => {
   const joined = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
@@ -427,23 +429,54 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const [configFailed, setConfigFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [states, setStates] = useState<Record<string, MachineState>>({});
+  const [active, setActive] = useState<string | undefined>(pinned);
+  const activeId = useRef<string | undefined>(pinned);
+  const detached = useRef<string[]>([]);
+  const clearedByDetach = useRef(false);
   const reopening = useRef(false);
 
   useEffect(() => {
     const off = api.onState((state) => setStates((states) => ({ ...states, [state.machineId]: state })));
     const apply = (next: Config) => {
-      frontSessionId = next.workspaces.find((workspace) => workspace.id === next.active)?.sessionId;
+      let nextActive: string | undefined;
+      if (pinned) nextActive = pinned;
+      else if (next.active && !detached.current.includes(next.active)) {
+        clearedByDetach.current = false;
+        nextActive = next.active;
+      } else {
+        nextActive = clearedByDetach.current ? undefined : activeId.current ?? next.active;
+      }
+      activeId.current = nextActive;
+      frontSessionId = next.workspaces.find((workspace) => workspace.id === nextActive)?.sessionId;
+      setActive(nextActive);
       setConfig(next);
       setConfigFailed(false);
     };
     const offConfig = api.onConfig(apply);
+    const offActive = context.global.subscribe<WorkspaceActive | null>('workspace:active', (value) => {
+      if (pinned || !value || detached.current.includes(value.workspaceId)) return;
+      clearedByDetach.current = false;
+      activeId.current = value.workspaceId;
+      frontSessionId = value.sessionId;
+      setActive(value.workspaceId);
+    });
+    const offDetached = context.global.subscribe<string[]>('core:detached', (ids) => {
+      detached.current = Array.isArray(ids) ? ids : [];
+      if (pinned) return;
+      const current = activeId.current;
+      if (!current || !detached.current.includes(current)) return;
+      clearedByDetach.current = true;
+      activeId.current = undefined;
+      frontSessionId = undefined;
+      setActive(undefined);
+    });
     // The window may mount after a machine is already connected: ask for what happened before it listened.
     void api.states().then((list) => setStates((states) => ({ ...Object.fromEntries(list.map((state) => [state.machineId, state])), ...states }))).catch((error: Error) => context.notify.error(error.message));
     void api.config().then(apply).catch((error: Error) => { setConfigFailed(true); context.notify.error(error.message); });
-    return () => { off(); offConfig(); };
+    return () => { off(); offConfig(); offActive(); offDetached(); };
   }, [reload]);
   // The window says which workspace is in front; what runs in it is this plugin's business.
-  const front = config?.workspaces.find((workspace) => workspace.id === config.active);
+  const front = config?.workspaces.find((workspace) => workspace.id === active);
   const machine = front ? states[terminalMachineOf(front)] : undefined;
   const machineError = machine?.error;
   const machineConnected = machine?.status === 'connected';
@@ -476,9 +509,9 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     event.stopPropagation();
     reopen();
   }}>
-    {config.workspaces.map((workspace) => {
+    {(pinned ? config.workspaces.filter((workspace) => workspace.id === pinned) : config.workspaces).map((workspace) => {
       if (workspace.type === 'codex' && !workspace.cwd) {
-        return workspace.id === config.active ? <CodexPrompt key={workspace.id} context={context} workspace={workspace} /> : null;
+        return workspace.id === active ? <CodexPrompt key={workspace.id} context={context} workspace={workspace} /> : null;
       }
       const terminalMachine = terminalMachineOf(workspace);
       const session = sessionFor(workspace);
@@ -486,7 +519,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
         key={`${workspace.id}:${session.id}`}
         context={context}
         session={session}
-        active={workspace.id === config.active}
+        active={workspace.id === active}
         connected={states[terminalMachine]?.status === 'connected'}
         generation={states[terminalMachine]?.generation ?? 0}
         profile={profile}
