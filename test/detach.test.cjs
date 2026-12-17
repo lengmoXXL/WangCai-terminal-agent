@@ -66,6 +66,9 @@ test('a torn-off workspace clears its finish when its window is focused and keep
     await detached.locator('.desktop-titlebar .titlebar-workspace').waitFor();
     const rowState = () => page.locator(`.workspace[data-workspace="${first.id}"]`).getAttribute('data-state');
     const titleState = () => detached.locator('.desktop-titlebar .titlebar-workspace').getAttribute('data-state');
+    // Keep the main window in front while the torn-off workspace works in the background.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await until(async () => (await page.evaluate(async () => (await window.wangcai.call('request', 'terminal-agent', 'config')).active)) === second.id);
 
     await run(detached, lastingBurst);
     await until(async () => (await titleState()) === 'working');
