@@ -59,7 +59,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
 }) {
   const element = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>(null);
-  const fit = useRef<() => void>(null);
+  const report = useRef<() => void>(null);
   // The pane's own cue while its socket is down: it stays past the corner card, until a snapshot arrives.
   const [reconnecting, setReconnecting] = useState(false);
 
@@ -110,14 +110,12 @@ function TerminalPane({ context, session, active, connected, generation, profile
     const fitGrid = () => {
       if (!replaying && surface.offsetWidth && surface.offsetHeight) addon.fit();
     };
-    fit.current = fitGrid;
     let ready = false;
     let pending: string[] = [];
     let socket: WebSocket | undefined;
     let attempt = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let lastReport = 0;
-    let visible = surface.offsetWidth > 0;
     let frame = 0;
     let chunks: Uint8Array[] = [];
     const flush = () => {
@@ -153,6 +151,15 @@ function TerminalPane({ context, session, active, connected, generation, profile
       if (!ready || replaying) return;
       send('resize', { rows: term.rows, cols: term.cols });
     };
+    // The pane in front says what size it is whenever it comes to the front. A window that held this workspace
+    // in the meantime may have resized the program, and a fit that changes nothing would leave it drawing for a
+    // size nobody sees.
+    const fitAndReport = () => {
+      if (!surface.offsetWidth || !surface.offsetHeight) return;
+      fitGrid();
+      sendSize();
+    };
+    report.current = fitAndReport;
     if (connected) {
       let down = false;
       const reconnect = (error: Error) => {
@@ -208,10 +215,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
             term.write(payload, () => {
               if (!alive) return;
               replaying = false;
-              if (visible) {
-                fitGrid();
-                sendSize();
-              }
+              fitAndReport();
               const queued = pending;
               pending = [];
               for (const data of queued) sendInput(data);
@@ -291,10 +295,9 @@ function TerminalPane({ context, session, active, connected, generation, profile
     let webglTask = 0;
     const shown = new IntersectionObserver((entries) => {
       if (!alive) return;
-      visible = entries.at(-1)!.isIntersecting;
       if (!tryWebgl || webgl) return;
       cancelIdleCallback(webglTask);
-      if (visible) webglTask = requestIdleCallback(loadWebgl);
+      if (entries.at(-1)!.isIntersecting) webglTask = requestIdleCallback(loadWebgl);
     });
     shown.observe(surface);
     const offTheme = context.global.subscribe<Theme>('theme', (next) => { currentTheme = next; applyTheme(); });
@@ -310,7 +313,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       scrollbar.dispose(); command.dispose(); links.dispose(); socket?.close();
       disposeWithWebgl(() => term.dispose());
       terminal.current = null;
-      fit.current = null;
+      report.current = null;
     };
   }, [session.id, connected, generation, profile]);
 
@@ -318,7 +321,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
     if (!active) return;
     // The keys are this pane's as soon as it is in front: a frame later they would fall into the pane that just left.
     terminal.current?.focus();
-    requestAnimationFrame(() => fit.current?.());
+    requestAnimationFrame(() => report.current?.());
   }, [active, connected, generation]);
 
   // A key that shows this workspace leaves the keys on the page, and the pane in front is what takes them. A press that
