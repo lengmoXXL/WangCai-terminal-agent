@@ -121,8 +121,8 @@ export async function activate(context: MainContext) {
     report('workspace-status', id, { status: drawnStatus(id) });
   }
   function setStatus(id: string, status: WorkspaceStatus) {
-    // Only work in the background can raise a check again.
-    if (status === 'working' && id !== active) acknowledged.delete(id);
+    // New work drops the remembered look, so a quiet after leaving the workspace can raise its check again.
+    if (status === 'working') acknowledged.delete(id);
     agentStates.set(id, status);
     reportStatus(id);
   }

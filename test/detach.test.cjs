@@ -39,3 +39,58 @@ test('a terminal torn off into a window of its own is sized as the window that s
   assert.deepEqual(back, main, 'the program is sized as the window that shows it again');
   assert.equal(back[0], (await rows(page)).length, 'and its rows are the rows the pane draws');
 }));
+
+// Writes long enough to turn the row working, then goes quiet long enough to finish.
+const lastingBurst = 'for i in 1 2 3 4 5 6 7; do echo TICK; sleep 0.3; done';
+
+test('a torn-off workspace clears its finish when its window is focused and keeps both status views in sync', { timeout: 180000 }, () => withHome('wangcai-detach-status', lists, async ({ open }) => {
+  const { desktop, page, close } = await open();
+  const errors = [];
+  const watch = (target) => {
+    target.on('pageerror', (error) => errors.push(error.message));
+    target.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  };
+  watch(page);
+  try {
+    await createWorkspace(page);
+    await createWorkspace(page);
+    const [first, second] = await openWorkspaces(page);
+    await until(async () => (await page.locator('.workspace.selected').getAttribute('data-workspace')) === second.id);
+
+    // The detached workspace stays behind the focused main window, so its work finishes in the background.
+    const detachedOpened = desktop.waitForEvent('window');
+    await page.evaluate((workspaceId) => window.wangcai.call('window-detach', { workspaceId, title: 'torn off' }), first.id);
+    const detached = await detachedOpened;
+    watch(detached);
+    await detached.locator(ACTIVE_TERMINAL).waitFor();
+    await detached.locator('.desktop-titlebar .titlebar-workspace').waitFor();
+    const rowState = () => page.locator(`.workspace[data-workspace="${first.id}"]`).getAttribute('data-state');
+    const titleState = () => detached.locator('.desktop-titlebar .titlebar-workspace').getAttribute('data-state');
+
+    await run(detached, lastingBurst);
+    await until(async () => (await titleState()) === 'working');
+    await until(async () => (await titleState()) === 'finished');
+    await until(async () => (await rowState()) === 'finished');
+
+    // Focusing the detached window makes its workspace the one being watched, clearing the finish in both views.
+    await detached.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await until(async () => (await titleState()) === 'idle');
+    await until(async () => (await rowState()) === 'idle');
+
+    // Work while the window is focused is watched there, so its quiet raises no finish.
+    await run(detached, lastingBurst);
+    await until(async () => (await titleState()) === 'working');
+    let finished = false;
+    const quietBy = Date.now() + 5500;
+    while (Date.now() < quietBy) {
+      if ((await titleState()) === 'finished') { finished = true; break; }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal(finished, false, 'a focused detached workspace raises no finish');
+    assert.equal(await rowState(), 'idle', 'the workspace sidebar keeps the focused status');
+    assert.equal(await titleState(), 'idle', 'the detached title keeps the focused status');
+    assert.deepEqual(errors, []);
+  } finally {
+    await close().catch(() => {});
+  }
+}));
