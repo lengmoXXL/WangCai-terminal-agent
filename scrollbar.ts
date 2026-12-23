@@ -13,9 +13,13 @@ const REST = 1000;
 export function drawScrollbar(term: Terminal, replaying: () => boolean) {
   const bar = document.createElement('div');
   bar.className = 'terminal-scrollbar';
+  bar.dataset.wcScrollbar = '';
   const thumb = document.createElement('div');
   thumb.className = 'terminal-scrollbar-thumb';
+  thumb.dataset.wcScrollbarThumb = '';
   bar.appendChild(thumb);
+  // The viewport's native bar would take width the grid is sized for; the overlaid bar above replaces it.
+  term.element!.querySelector('.xterm-viewport')?.setAttribute('data-wc-scrollbar-hidden', '');
   // Inside xterm's scrollable element, so a wheel over the scrollbar reaches xterm as one over the grid does.
   term.element!.querySelector('.xterm-scrollable-element')!.appendChild(bar);
 
