@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { Terminal } = require('@xterm/xterm');
-const { until, withHome } = require('@lengmoxxl/wangcai-testkit');
-const { ACTIVE_TERMINAL, createWorkspace, lists, run, runUntilShown } = require('./terminal-agent-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { withHome, ACTIVE_TERMINAL, createWorkspace, lists, run, runUntilShown } = require('./terminal-agent-ui.cjs');
 
 const cell = (chars) => ({ getChars: () => chars, getWidth: () => 1 });
 

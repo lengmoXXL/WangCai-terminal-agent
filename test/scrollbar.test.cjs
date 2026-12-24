@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { ACTIVE_TERMINAL, lists, rows, run, scrolledBack, screen } = require('./terminal-agent-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { withWindow, ACTIVE_TERMINAL, lists, rows, run, scrolledBack, screen } = require('./terminal-agent-ui.cjs');
 
 test('the scrollbar stays out of the way until the terminal scrolls', { timeout: 180000 }, () => withWindow('wangcai-scrollbar', lists, async ({ page, errors }) => {
   await scrolledBack(page);

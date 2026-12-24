@@ -10,7 +10,7 @@ import type { PluginBridge } from '@lengmoxxl/sdk/bridge';
 import type { UiContext } from '@lengmoxxl/sdk/channel';
 import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
-import { resetTerminal } from './reset';
+import { terminalOutput } from './output';
 import { drawScrollbar } from './scrollbar';
 import { maxImageBytes, terminalMachineOf } from './shared';
 import type { Config, MachineState, Session, Settings, WangcaiAPI, Workspace } from './shared';
@@ -50,12 +50,21 @@ const OUTPUT_REPORT = 250;
 // A window torn off for one workspace draws only that workspace, whatever the shared provider reports in front.
 const pinned = new URLSearchParams(location.search).get('detached') ?? undefined;
 
-const concat = (chunks: Uint8Array[]) => {
-  const joined = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-  let at = 0;
-  for (const chunk of chunks) { joined.set(chunk, at); at += chunk.length; }
-  return joined;
+// Electron's WebSocketStream stops pulling from the network when xterm needs to catch up.
+declare class WebSocketStream {
+  constructor(url: string);
+  opened: Promise<{ readable: ReadableStream<ArrayBuffer | string>; writable: WritableStream<string> }>;
+  closed: Promise<unknown>;
+  close(): void;
+}
+
+type TerminalConnection = {
+  socket: WebSocketStream;
+  writer?: WritableStreamDefaultWriter<string>;
+  ready: boolean;
 };
+
+type TerminalEvent = { event: 'output' } | { event: 'snapshot'; rows: number; cols: number };
 
 function TerminalPane({ context, session, active, connected, generation, profile, machineId }: {
   context: UiContext; session: Session; active: boolean; connected: boolean; generation: number; profile: Settings; machineId: string;
@@ -110,31 +119,20 @@ function TerminalPane({ context, session, active, connected, generation, profile
     let alive = true;
     let replaying = false;
     const scrollbar = drawScrollbar(term, () => replaying);
-    const fitGrid = () => {
-      if (!replaying && surface.offsetWidth && surface.offsetHeight) addon.fit();
-    };
-    let ready = false;
-    let pending: string[] = [];
-    let socket: WebSocket | undefined;
-    let attempt = 0;
+    const output = terminalOutput(term);
+    const pending: string[] = [];
+    let connection: TerminalConnection | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    let lastReport = 0;
-    let frame = 0;
-    let chunks: Uint8Array[] = [];
-    const flush = () => {
-      frame = 0;
-      if (!alive) { chunks = []; return; }
-      const joined = chunks.length === 1 ? chunks[0] : concat(chunks);
-      chunks = [];
-      term.write(joined);
-    };
-    // One write a frame, as the terminal VS Code draws: the agent hands over more frames than the screen needs.
-    const feed = (data: Uint8Array) => {
-      chunks.push(data);
-      if (!frame) frame = requestAnimationFrame(flush);
+    const disconnect = () => {
+      if (!connection) return;
+      // Closing the socket directly with writes in flight can crash Electron during snapshot replay.
+      if (connection.writer) void connection.writer.close().catch(() => {});
+      else connection.socket.close();
+      connection = undefined;
     };
     const send = (op: string, params: Record<string, unknown> = {}) => {
-      socket!.send(JSON.stringify({ op, session_id: session.id, ...params }));
+      // Failed writes also end the read loop, which owns reconnection.
+      void connection?.writer?.write(JSON.stringify({ op, session_id: session.id, ...params })).catch(() => {});
     };
     // The node refuses an input chunk over 64 KiB, so a large paste goes out in pieces that fit, split on code points
     // so a multi-byte character is never cut in half.
@@ -150,94 +148,94 @@ function TerminalPane({ context, session, active, connected, generation, profile
       }
       if (parts.length) send('input', { data: parts.join('') });
     };
-    const sendSize = () => {
-      if (!ready || replaying) return;
-      send('resize', { rows: term.rows, cols: term.cols });
+    const fitGrid = (forceReport = false) => {
+      if (replaying || !surface.offsetWidth || !surface.offsetHeight) return;
+      const { rows, cols } = term;
+      addon.fit();
+      // Another window may have resized the PTY while this pane was hidden.
+      if (connection?.ready && (forceReport || rows !== term.rows || cols !== term.cols)) {
+        send('resize', { rows: term.rows, cols: term.cols });
+      }
     };
-    // The pane in front says what size it is whenever it comes to the front. A window that held this workspace
-    // in the meantime may have resized the program, and a fit that changes nothing would leave it drawing for a
-    // size nobody sees.
-    const fitAndReport = () => {
-      if (!surface.offsetWidth || !surface.offsetHeight) return;
-      fitGrid();
-      sendSize();
-    };
-    report.current = fitAndReport;
+    report.current = () => fitGrid(true);
     if (connected) {
-      let down = false;
-      const reconnect = (error: Error) => {
-        if (!alive || retry !== undefined) return;
-        ready = false;
-        // The drop is told once, on the way down; the retries after it stay quiet and keep the pane's cue instead.
-        if (!down) {
-          down = true;
-          setReconnecting(true);
-          context.notify.error(`${error.message}，正在重连…`);
-        }
-        retry = setTimeout(() => void connect(), Math.min(1000 * 2 ** attempt++, 5000));
-      };
+      let attempt = 0;
+      let lastReport = 0;
       // The app hands out another port when it reconnects, so every attempt asks for the address again.
       const connect = async () => {
-        retry = undefined;
-        if (!alive) return;
-        let url: string;
-        try { url = await api.address(machineId); }
-        catch (error) { reconnect(error as Error); return; }
-        if (!alive) return;
-        socket = new WebSocket(url);
-        // Chromium hands binary frames over as blobs unless it is told otherwise.
-        socket.binaryType = 'arraybuffer';
-        socket.onopen = () => { attempt = 0; send('attach'); };
-        const decoder = new TextDecoder();
-        socket.onmessage = ({ data }) => {
+        let reason = '终端连接已断开';
+        try {
+          const url = await api.address(machineId);
           if (!alive) return;
-          if (typeof data === 'string') {
-            const reply = JSON.parse(data);
-            if (reply.error) context.notify.error(reply.error);
-            return;
-          }
-          // What the agent is doing is told by its output, so a hidden pane keeps reporting it too.
-          const now = Date.now();
-          if (now - lastReport >= OUTPUT_REPORT) {
-            lastReport = now;
-            void api.activity(session.id).catch(() => {});
-          }
-          const bytes = new Uint8Array(data);
-          const length = new DataView(data).getUint32(0);
-          const event = JSON.parse(decoder.decode(bytes.subarray(4, 4 + length))) as { event: string; rows: number; cols: number };
-          const payload = bytes.subarray(4 + length);
-          if (event.event === 'snapshot') {
-            ready = true;
-            // The snapshot is the connection back: the pane's cue ends here, and a later drop tells a new card.
-            down = false;
-            setReconnecting(false);
+          const current: TerminalConnection = { socket: new WebSocketStream(url), ready: false };
+          connection = current;
+          // Queue keystrokes immediately on disconnect, even if the read loop is waiting on xterm.
+          const onClose = () => { if (connection === current) connection = undefined; };
+          void current.socket.closed.then(onClose, onClose);
+          const { readable, writable } = await current.socket.opened;
+          if (!alive) return;
+          current.writer = writable.getWriter();
+          send('attach');
+          const reader = readable.getReader();
+          const decoder = new TextDecoder();
+          while (connection) {
+            const { value: data, done } = await reader.read();
+            if (done || !connection) break;
+            if (typeof data === 'string') {
+              const reply = JSON.parse(data);
+              if (reply.error) context.notify.error(reply.error);
+              continue;
+            }
+            // A hidden workspace still reports activity while its shell is producing output.
+            const now = Date.now();
+            if (now - lastReport >= OUTPUT_REPORT) {
+              lastReport = now;
+              void api.activity(session.id).catch(() => {});
+            }
+            const bytes = new Uint8Array(data);
+            const length = new DataView(data).getUint32(0);
+            const event = JSON.parse(decoder.decode(bytes.subarray(4, 4 + length))) as TerminalEvent;
+            const payload = bytes.subarray(4 + length);
+            if (event.event === 'output') {
+              const pause = output.feed(payload);
+              if (pause) await pause;
+              continue;
+            }
+            // The snapshot confirms attachment. Ctrl+C must work while history is still replaying.
+            if (!current.ready) {
+              current.ready = true;
+              attempt = 0;
+              setReconnecting(false);
+              for (const data of pending) sendInput(data);
+              pending.length = 0;
+            }
             replaying = true;
-            chunks = [];
-            resetTerminal(term);
-            term.resize(event.cols, event.rows);
-            term.write(payload, () => {
-              if (!alive) return;
-              replaying = false;
-              fitAndReport();
-              const queued = pending;
-              pending = [];
-              for (const data of queued) sendInput(data);
-            });
-            return;
+            await output.replay(payload, event.cols, event.rows);
+            if (!alive) return;
+            replaying = false;
+            fitGrid(true);
           }
-          feed(payload);
-        };
-        socket.onclose = () => { if (alive) reconnect(new Error('终端连接已断开')); };
+        } catch (error) {
+          if (error instanceof Error && error.name !== 'WebSocketError') reason = error.message;
+        }
+        if (!alive) return;
+        disconnect();
+        replaying = false;
+        output.clear();
+        // One card per outage. The pane keeps its cue through subsequent retries.
+        if (attempt === 0) {
+          setReconnecting(true);
+          context.notify.error(`${reason}，正在重连…`);
+        }
+        retry = setTimeout(() => void connect(), Math.min(1000 * 2 ** attempt++, 5000));
       };
       void connect();
     }
     const input = term.onData((data) => {
-      // A pane is focused before its snapshot arrives; dropping the keys typed in between loses what a person types
-      // right after opening or switching a workspace.
-      if (!ready || replaying) { pending.push(data); return; }
-      sendInput(data);
+      // A pane may take focus before its socket has attached.
+      if (connection?.ready) sendInput(data);
+      else pending.push(data);
     });
-    const resize = term.onResize(sendSize);
     let pasting = Promise.resolve();
     const paste = (event: ClipboardEvent) => {
       const image = [...(event.clipboardData?.items ?? [])].find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
@@ -245,7 +243,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       event.preventDefault();
       event.stopImmediatePropagation();
       pasting = pasting.then(async () => {
-        if (!alive || !ready || replaying || socket?.readyState !== WebSocket.OPEN) return;
+        if (!connection?.ready || replaying) return;
         if (image.size > maxImageBytes) throw new Error('Image exceeds 16 MiB');
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -255,14 +253,14 @@ function TerminalPane({ context, session, active, connected, generation, profile
         });
         if (!alive) return;
         const path = await api.image(session.id, dataUrl);
-        if (!alive || !ready || replaying || socket?.readyState !== WebSocket.OPEN) return;
+        if (!connection?.ready || replaying) return;
         term.paste(/^[\w/.-]+$/.test(path) ? path : `'${path.replace(/'/g, "'\\''")}'`);
       }).catch((error: Error) => { if (alive) context.notify.error(error.message); });
     };
     term.attachCustomKeyEventHandler((event) => !(event.key.toLowerCase() === 'v' && (event.metaKey || event.ctrlKey) && !event.altKey));
     // Capture image pastes before xterm consumes the clipboard as plain text.
     surface.addEventListener('paste', paste, true);
-    const observer = new ResizeObserver(fitGrid);
+    const observer = new ResizeObserver(() => fitGrid());
     observer.observe(surface);
     let tryWebgl = profile.gpuAcceleration;
     let webgl: WebglAddon | undefined;
@@ -307,13 +305,14 @@ function TerminalPane({ context, session, active, connected, generation, profile
     return () => {
       alive = false;
       clearTimeout(retry);
-      cancelAnimationFrame(frame);
+      disconnect();
+      output.dispose();
       cancelIdleCallback(webglTask);
       surface.removeEventListener('paste', paste, true);
       textarea.removeEventListener('focus', onFocus);
       textarea.removeEventListener('blur', onBlur);
-      input.dispose(); resize.dispose(); observer.disconnect(); shown.disconnect(); offTheme();
-      scrollbar.dispose(); command.dispose(); links.dispose(); socket?.close();
+      input.dispose(); observer.disconnect(); shown.disconnect(); offTheme();
+      scrollbar.dispose(); command.dispose(); links.dispose();
       disposeWithWebgl(() => term.dispose());
       terminal.current = null;
       report.current = null;

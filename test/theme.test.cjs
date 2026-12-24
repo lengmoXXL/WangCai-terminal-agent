@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { lists, scrolledBack } = require('./terminal-agent-ui.cjs');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
+const { withWindow, lists, scrolledBack } = require('./terminal-agent-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
 
 // This pane draws its glyphs as DOM rows, so the colours are read where they are computed. xterm writes its own
 // background inline on the scrollable element; the rows over it are transparent and the viewport under it keeps

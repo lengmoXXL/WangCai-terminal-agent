@@ -1,8 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { until, withHome, terminalShows } = require('@lengmoxxl/wangcai-testkit');
-const { ACTIVE_TERMINAL, createWorkspace, lists, openWorkspaceMenu, openWorkspaces, rows, run, tabs } = require('./terminal-agent-ui.cjs');
+const { until, terminalShows } = require('@lengmoxxl/wangcai-testkit');
+const { withHome, watchErrors, ACTIVE_TERMINAL, createWorkspace, lists, openWorkspaceMenu, openWorkspaces, rows, run, tabs } = require('./terminal-agent-ui.cjs');
 
 // What the pty behind the pane in front is sized at, as its own shell reports it: rows, then columns. The answer
 // carries a mark of its own and is waited for as the numbers it holds, since the line typed to ask for it is
@@ -153,11 +153,7 @@ const lastingBurst = 'for i in 1 2 3 4 5 6 7; do echo TICK; sleep 0.3; done';
 test('a torn-off workspace clears its finish when its window is focused and keeps both status views in sync', { timeout: 180000 }, () => withHome('wangcai-detach-status', lists, async ({ open }) => {
   const { desktop, page, close } = await open();
   const errors = [];
-  const watch = (target) => {
-    target.on('pageerror', (error) => errors.push(error.message));
-    target.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-  };
-  watch(page);
+  watchErrors(page, errors);
   try {
     await createWorkspace(page);
     await createWorkspace(page);
@@ -168,7 +164,7 @@ test('a torn-off workspace clears its finish when its window is focused and keep
     const detachedOpened = desktop.waitForEvent('window');
     await page.evaluate((workspaceId) => window.wangcai.call('window-detach', { workspaceId, title: 'torn off' }), first.id);
     const detached = await detachedOpened;
-    watch(detached);
+    watchErrors(detached, errors);
     await detached.locator(ACTIVE_TERMINAL).waitFor();
     await detached.locator('.desktop-titlebar .titlebar-workspace').waitFor();
     const rowState = () => page.locator(`.workspace[data-workspace="${first.id}"]`).getAttribute('data-state');

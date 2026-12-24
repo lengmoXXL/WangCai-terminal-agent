@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { existsSync } = require('node:fs');
 const { join } = require('node:path');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { activeTerminal, closeWorkspace, createWorkspace, openWorkspaceMenu, run, runUntilShown, screen, storedWorkspace, tabs } = require('./terminal-agent-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { withWindow, activeTerminal, closeWorkspace, createWorkspace, openWorkspaceMenu, run, runUntilShown, screen, storedWorkspace, tabs } = require('./terminal-agent-ui.cjs');
 
 const lists = { workspaces: ['terminal-agent'] };
 const canvas = '.xterm-screen > canvas:last-of-type';

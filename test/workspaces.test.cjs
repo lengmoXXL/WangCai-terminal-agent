@@ -1,9 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdirSync, readFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { serveRenderer, until, withHome, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { ACTIVE_TERMINAL, closeWorkspace, createWorkspace, lists, openView, openWorkspaceMenu, openWorkspaces, run, runUntilShown, screen, settled, storedConfig, storedWorkspace, tabs } = require('./terminal-agent-ui.cjs');
+const { serveRenderer, until } = require('@lengmoxxl/wangcai-testkit');
+const { withHome, withWindow, ACTIVE_TERMINAL, closeWorkspace, createWorkspace, lists, openView, openWorkspaceMenu, openWorkspaces, run, runUntilShown, screen, settled, storedConfig, storedWorkspace, tabs } = require('./terminal-agent-ui.cjs');
 
 // The sidebar's own tab for the view the files plugin draws.
 const fileTab = (page) => page.getByRole('tab', { name: '文件', exact: true });
@@ -169,6 +169,26 @@ test('Enter reopens an exited terminal without a click', { timeout: 180000 }, ()
   await reopen.waitFor({ state: 'hidden' });
   await until(() => storedWorkspace(home).sessionId !== previous);
   await runUntilShown(page, "printf 'REOPENED_%s\\n' ok", 'REOPENED_ok');
+}));
+
+test('a flooding workspace can be left, resumed and interrupted', { timeout: 60000 }, () => withWindow('wangcai-flood', lists, async ({ home, page, errors }) => {
+  await createWorkspace(page);
+  await runUntilShown(page, "printf 'FIRST_%s\\n' ready", 'FIRST_ready');
+  await createWorkspace(page);
+  await tabs(page).nth(1).and(page.locator('.selected')).waitFor();
+  // Bound the producer even if Ctrl+C fails. Only an uninterrupted run writes the marker.
+  await run(page, 'yes FLOODROW | head -c 33554432 && touch finished');
+  await page.locator(`${ACTIVE_TERMINAL} .xterm-rows > div`).filter({ hasText: /^FLOODROW\s*$/ }).first().waitFor();
+  await tabs(page).first().click();
+  await until(async () => (await screen(page)).includes('FIRST_ready'));
+  await tabs(page).nth(1).click();
+  await tabs(page).nth(1).and(page.locator('.selected')).waitFor();
+  await page.keyboard.press('Control+c');
+  await run(page, "touch resumed; printf 'RESUMED_%s\\n' ok");
+  await until(() => existsSync(join(home, 'resumed')), { timeout: 5000 });
+  assert.equal(existsSync(join(home, 'finished')), false);
+  await until(async () => (await screen(page)).includes('RESUMED_ok'), { timeout: 15000 });
+  assert.deepEqual(errors, []);
 }));
 
 test('a paste larger than the node input limit arrives whole', { timeout: 180000 }, () => withWindow('wangcai-big-paste', lists, async ({ page }) => {

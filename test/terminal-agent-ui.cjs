@@ -1,26 +1,33 @@
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
-const { until } = require('@lengmoxxl/wangcai-testkit');
+const testkit = require('@lengmoxxl/wangcai-testkit');
+const { ACTIVE_TERMINAL, activeTerminal, run, until } = testkit;
 
-// What a case does to the window's own chrome.
-//
+const withHome = (prefix, plugins, body) => testkit.withHome(prefix, plugins, app => {
+  // Core is already installed. Otherwise firstWindow() can pick the temporary upgrade window.
+  const { version } = require(join(testkit.wangcaiApp(), 'desktop/package.json'));
+  writeFileSync(join(app.home, '.local/share/wangcai/app-version'), version);
+  return body(app);
+});
+
+const watchErrors = (page, errors) => {
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+};
+
+const withWindow = (prefix, plugins, body) => withHome(prefix, plugins, async ({ home, open }) => {
+  const { page } = await open();
+  const errors = [];
+  watchErrors(page, errors);
+  return body({ home, page, errors });
+});
+
 // The menu that makes a workspace is the space under the rows: the rows have to end above the list's bottom edge, so the
 // click lands on the list rather than on a row.
 const openWorkspaceMenu = async (page) => {
   const list = page.locator('.workspaces');
   const box = await list.boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4, { button: 'right' });
-};
-
-/** The terminal of the workspace in front: the app's own pane, not a plugin's panel. */
-const ACTIVE_TERMINAL = '.terminal-pane.active';
-const activeTerminal = (page) => page.locator(ACTIVE_TERMINAL);
-
-/** Types a line into the pane in front and runs it, the way a person does. */
-const run = async (page, line) => {
-  await activeTerminal(page).locator('.xterm-helper-textarea').click();
-  await page.keyboard.type(line);
-  await page.keyboard.press('Enter');
 };
 
 /** Opens a view in the sidebar; the permanent tab is drawn once a workspace is in front. */
@@ -87,4 +94,4 @@ const scrolledBack = async (page) => {
   await until(async () => (await rows(page)).includes('300'));
 };
 
-module.exports = { lists, pluginDirectory, openWorkspaceMenu, ACTIVE_TERMINAL, activeTerminal, run, createWorkspace, openView, screen, rows, errorCards, openWorkspaces, storedConfig, storedWorkspace, tabs, closeWorkspace, names, settled, runUntilShown, scrolledBack };
+module.exports = { withHome, withWindow, watchErrors, lists, pluginDirectory, openWorkspaceMenu, ACTIVE_TERMINAL, activeTerminal, run, createWorkspace, openView, screen, rows, errorCards, openWorkspaces, storedConfig, storedWorkspace, tabs, closeWorkspace, names, settled, runUntilShown, scrolledBack };

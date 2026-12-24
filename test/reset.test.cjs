@@ -2,9 +2,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Terminal } = require('@xterm/xterm');
 
-// The leak is in xterm's common core, which runs without a DOM. The test script passes
-// --expose-gc so a WeakRef can prove the old buffer is released, not just unlinked from the
-// service: xterm 6.0.0 reset() keeps every OSC 8 marker, and a marker holds its whole buffer.
+const { terminalOutput } = require('../output.ts');
+
+// A retained OSC 8 marker keeps its entire scrollback alive across snapshots.
 const write = (term, data) => new Promise(resolve => term.write(data, resolve));
 const linkLine = (i) => `\x1b]8;;https://example.com/${i}\x1b\\file-${i}.ts:12\x1b]8;;\x1b\\\r\n`;
 const fill = (term, n) => write(term, Array.from({ length: n }, (_, i) => linkLine(i)).join(''));
@@ -13,13 +13,12 @@ const weakBuffer = (term) => new WeakRef(term._core._bufferService.buffer);
 const collect = async () => { await new Promise(resolve => setTimeout(resolve, 0)); global.gc(); global.gc(); };
 const options = { cols: 80, rows: 24, scrollback: 1000, linkHandler: { activate() {} } };
 
-test('reset releases OSC 8 links and the old buffer', async () => {
-  const { resetTerminal } = await import('../reset.ts');
+test('snapshot replay releases OSC 8 links and the old buffer', async () => {
   const term = new Terminal(options);
   await fill(term, 1200);
   assert.ok(entries(term) > 0);
   const old = weakBuffer(term);
-  resetTerminal(term);
+  await terminalOutput(term).replay(new Uint8Array(), term.cols, term.rows);
   assert.equal(entries(term), 0);
   await collect();
   assert.ok(old.deref() === undefined, 'the old buffer survived reset and gc');
@@ -29,8 +28,7 @@ test('reset releases OSC 8 links and the old buffer', async () => {
   term.dispose();
 });
 
-test('reset releases links on both buffers while a TUI holds the alt screen', async () => {
-  const { resetTerminal } = await import('../reset.ts');
+test('snapshot replay releases links on both buffers while a TUI holds the alt screen', async () => {
   const term = new Terminal(options);
   await fill(term, 100);
   await write(term, '\x1b[?1049h');
@@ -39,7 +37,7 @@ test('reset releases links on both buffers while a TUI holds the alt screen', as
   const normal = new WeakRef(buffers.normal);
   const alt = new WeakRef(buffers.alt);
   assert.ok(entries(term) > 0);
-  resetTerminal(term);
+  await terminalOutput(term).replay(new Uint8Array(), term.cols, term.rows);
   assert.equal(entries(term), 0);
   await collect();
   assert.ok(normal.deref() === undefined, 'the normal buffer survived reset and gc');

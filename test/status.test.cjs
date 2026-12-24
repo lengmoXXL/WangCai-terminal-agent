@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readdirSync } = require('node:fs');
 const { join } = require('node:path');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { ACTIVE_TERMINAL, createWorkspace, lists, run, tabs } = require('./terminal-agent-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { withWindow, ACTIVE_TERMINAL, createWorkspace, lists, run, tabs } = require('./terminal-agent-ui.cjs');
 
 // Core paints what this plugin reports on the workspace's row, so the state is the row's own attribute.
 const row = (page, at) => tabs(page).nth(at);

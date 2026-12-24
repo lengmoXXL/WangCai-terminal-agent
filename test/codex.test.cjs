@@ -4,9 +4,9 @@ const { chmodSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
 const { createConnection } = require('node:net');
 const { join } = require('node:path');
 const { openMachine } = require('@lengmoxxl/sdk');
-const { until, wangcaiApp, withHome, withWindow } = require('@lengmoxxl/wangcai-testkit');
+const { until, wangcaiApp } = require('@lengmoxxl/wangcai-testkit');
 const { activate } = require('../main.cjs');
-const { lists, openWorkspaceMenu, pluginDirectory, storedWorkspace, tabs } = require('./terminal-agent-ui.cjs');
+const { withHome, withWindow, lists, openWorkspaceMenu, pluginDirectory, storedWorkspace, tabs } = require('./terminal-agent-ui.cjs');
 
 test('a codex workspace asks for its remote directory before it starts', { timeout: 180000 }, () => withHome('wangcai-codex', {}, async ({ home, open }) => {
   const init = join(home, '.config/wangcai/init.ts');
