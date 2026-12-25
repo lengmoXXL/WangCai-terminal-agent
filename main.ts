@@ -549,9 +549,7 @@ export async function activate(context: MainContext) {
   // most.
   const FOLLOW_REFRESH = 1000;
   // A commit made in a terminal, or a fetch made elsewhere, changes what the row should say.
-  const GIT_REFRESH = 5000;
-  const GIT_REFRESH_INACTIVE = 120_000;
-  const gitReadAt = new Map<string, number>();
+  const GIT_REFRESH = 30_000;
   const follow = alone(async () => {
     let changed = false;
     for await (const { workspace, at } of terminals()) {
@@ -576,11 +574,8 @@ export async function activate(context: MainContext) {
     if (changed || announcedFront?.cwd === null) await announce();
   });
   const readGit = alone(async () => {
-    const now = Date.now();
     for await (const { workspace, at } of terminals()) {
       if (!locationIsCurrent(workspace, at)) continue;
-      if (workspace.id !== active && now - (gitReadAt.get(workspace.id) ?? -Infinity) < GIT_REFRESH_INACTIVE) continue;
-      gitReadAt.set(workspace.id, now);
       const { node, cwd } = at;
       try {
         const env = { GIT_OPTIONAL_LOCKS: '0' };
@@ -703,7 +698,6 @@ export async function activate(context: MainContext) {
     agentStates.delete(id);
     forget('workspace-status', id);
     forget('workspace-git', id);
-    gitReadAt.delete(id);
     acknowledged.delete(id);
     clearTimeout(quietTimers.get(id));
     quietTimers.delete(id);
@@ -748,7 +742,6 @@ export async function activate(context: MainContext) {
   return async () => {
     clearInterval(followTimer);
     clearInterval(gitTimer);
-    gitReadAt.clear();
     for (const timer of quietTimers.values()) clearTimeout(timer);
     quietTimers.clear();
     for (const remove of handlers) remove();
