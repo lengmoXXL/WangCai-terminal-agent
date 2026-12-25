@@ -1,9 +1,9 @@
 import type { Terminal } from '@xterm/xterm';
 
 /** The least a thumb is drawn, so a shallow scrollback does not shrink it to nothing. */
-const LEAST_THUMB = 20;
+const leastThumb = 20;
 /** How long the scrollbar stays up once the terminal stops scrolling. */
-const REST = 1000;
+const restDelay = 1000;
 
 /**
  * Draws the terminal's scrollbar over its grid, and shows it only while the terminal scrolls. xterm's own takes a strip
@@ -30,7 +30,7 @@ export function drawScrollbar(term: Terminal, replaying: () => boolean) {
     bar.hidden = baseY === 0;
     if (bar.hidden) return;
     const height = bar.getBoundingClientRect().height;
-    const size = Math.max(LEAST_THUMB, height * term.rows / length);
+    const size = Math.max(leastThumb, height * term.rows / length);
     thumb.style.height = `${size}px`;
     thumb.style.transform = `translateY(${(height - size) * viewportY / baseY}px)`;
   };
@@ -40,7 +40,7 @@ export function drawScrollbar(term: Terminal, replaying: () => boolean) {
   const show = () => {
     bar.classList.add('scrolling');
     clearTimeout(resting);
-    resting = setTimeout(() => bar.classList.remove('scrolling'), REST);
+    resting = setTimeout(() => bar.classList.remove('scrolling'), restDelay);
   };
 
   // A thumb held still is still being dragged, so it stays up for as long as the pointer is down on it.
@@ -69,7 +69,8 @@ export function drawScrollbar(term: Terminal, replaying: () => boolean) {
   });
   // A press on the track pages toward it.
   bar.addEventListener('pointerdown', (event) => {
-    if (event.target === bar && event.button === 0) term.scrollPages(event.clientY < thumb.getBoundingClientRect().top ? -1 : 1);
+    if (event.button !== 0 || event.target !== bar) return;
+    term.scrollPages(event.clientY < thumb.getBoundingClientRect().top ? -1 : 1);
   });
 
   let active = term.buffer.active;

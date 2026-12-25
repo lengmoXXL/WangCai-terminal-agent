@@ -30,7 +30,8 @@ export const config = {
   },
 };
 
-const LOCAL: Machine = { id: 'local', name: '本机' };
+const localMachine: Machine = { id: 'local', name: '本机' };
+const codexLabel = (machine: Machine) => `codex + ${machine.name}`;
 
 // The environment a machine asks for: strings only, so a mistyped value drops out instead of reaching a node.
 function machineEnvironment(input: unknown): Record<string, string> | undefined {
@@ -43,12 +44,12 @@ function machineEnvironment(input: unknown): Record<string, string> | undefined 
 
 /** The machines init.ts names, local first: a host is both the id and the ssh target, and 'local' is reserved. */
 function machineList(given: unknown[], warn: (message: string) => void): Machine[] {
-  const machines = [LOCAL];
+  const machines = [localMachine];
   for (const entry of given) {
     const { name, host, env } = (entry ?? {}) as { name?: unknown; host?: unknown; env?: unknown };
     if (host === 'local') {
       const label = typeof name === 'string' ? name.trim() : '';
-      machines[0] = { ...LOCAL, name: label || LOCAL.name, env: machineEnvironment(env) };
+      machines[0] = { ...localMachine, name: label || localMachine.name, env: machineEnvironment(env) };
       continue;
     }
     if (typeof name !== 'string' || !name.trim() || typeof host !== 'string' || host.startsWith('-') || !/^[\w.@:+-]+$/.test(host)) {
@@ -127,25 +128,28 @@ export async function activate(context: MainContext) {
     reportStatus(id);
   }
   // Two seconds without a report is a terminal that stopped: agent TUIs repaint while they work.
-  const QUIET = 2000;
+  const quietDelay = 2000;
   // One second: reports further apart than that start a new burst, and only a burst that lasts that long is work.
-  const SUSTAINED = 1000;
+  const sustainedDelay = 1000;
   const bursts = new Map<string, { start: number; last: number }>();
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function workspaceOfSession(sessionId: string) {
+    return workspaces.find((workspace) => workspace.sessionId === sessionId);
+  }
   function sawOutput(sessionId: string) {
-    const workspace = workspaces.find((item) => item.sessionId === sessionId);
+    const workspace = workspaceOfSession(sessionId);
     if (!workspace) return;
     const now = Date.now();
     const burst = bursts.get(workspace.id);
-    const continued = burst !== undefined && now - burst.last <= SUSTAINED;
+    const continued = burst !== undefined && now - burst.last <= sustainedDelay;
     const start = continued ? burst.start : now;
     bursts.set(workspace.id, { start, last: now });
-    if (now - start >= SUSTAINED) setStatus(workspace.id, 'working');
+    if (now - start >= sustainedDelay) setStatus(workspace.id, 'working');
     clearTimeout(quietTimers.get(workspace.id));
     quietTimers.set(workspace.id, setTimeout(() => {
       quietTimers.delete(workspace.id);
       if (agentStates.get(workspace.id) === 'working') setStatus(workspace.id, 'finished');
-    }, QUIET));
+    }, quietDelay));
   }
 
   // The local node's terminal session and socket for each machine's Codex forward.
@@ -306,7 +310,8 @@ export async function activate(context: MainContext) {
       return server;
     })();
     codexStarting.set(machine.id, result);
-    void result.catch(() => {}).finally(() => { if (codexStarting.get(machine.id) === result) codexStarting.delete(machine.id); });
+    const clear = () => { if (codexStarting.get(machine.id) === result) codexStarting.delete(machine.id); };
+    void result.then(clear, clear);
     return result;
   }
 
@@ -381,7 +386,7 @@ export async function activate(context: MainContext) {
     if (starting) return starting;
     const result = workspace.type === 'codex' ? ensureCodex(workspace) : ensureShell(workspace);
     startingTerminals.set(workspace.id, result);
-    const clear = () => startingTerminals.delete(workspace.id);
+    const clear = () => { if (startingTerminals.get(workspace.id) === result) startingTerminals.delete(workspace.id); };
     void result.then(clear, clear);
     return result;
   }
@@ -462,7 +467,7 @@ export async function activate(context: MainContext) {
   }
 
   function hostOf(sessionId: string) {
-    const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
+    const workspace = workspaceOfSession(sessionId);
     const machine = machines.find((machine) => machine.id === workspace?.machineId);
     const node = machine && nodeFor(machine.id);
     if (!machine || !node) return undefined;
@@ -471,7 +476,7 @@ export async function activate(context: MainContext) {
 
   // The directory a session's paths resolve against, read from the workspace's own location rather than the pty here.
   async function cwdOf(sessionId: string) {
-    const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
+    const workspace = workspaceOfSession(sessionId);
     if (!workspace) return undefined;
     const at = await located(workspace);
     if (at && locationIsCurrent(workspace, at)) return at.cwd;
@@ -547,9 +552,9 @@ export async function activate(context: MainContext) {
 
   // A row is named after the directory its shell is in, and a directory read is cheap enough to keep that a second behind at
   // most.
-  const FOLLOW_REFRESH = 1000;
+  const followRefresh = 1000;
   // A commit made in a terminal, or a fetch made elsewhere, changes what the row should say.
-  const GIT_REFRESH = 30_000;
+  const gitRefresh = 30_000;
   const follow = alone(async () => {
     let changed = false;
     for await (const { workspace, at } of terminals()) {
@@ -590,8 +595,8 @@ export async function activate(context: MainContext) {
       }
     }
   });
-  const followTimer = setInterval(() => void follow(), FOLLOW_REFRESH);
-  const gitTimer = setInterval(() => void readGit(), GIT_REFRESH);
+  const followTimer = setInterval(() => void follow(), followRefresh);
+  const gitTimer = setInterval(() => void readGit(), gitRefresh);
 
   handlers.push(...registerFilePaths(context, hostOf, cwdOf));
   handlers.push(registerImages(context, hostOf, settings.images.maxCount));
@@ -610,19 +615,15 @@ export async function activate(context: MainContext) {
     if (!workspace.cwd) throw new Error('Workspace has no directory yet');
     return workspace.cwd;
   }));
+  const menuEntry = (machine: Machine, codex = false) => ({
+    key: `${codex ? 'codex:' : ''}${machine.id}`,
+    label: codex ? codexLabel(machine) : machine.name,
+    hint: machine.host,
+    error: failures.get(machine.id),
+  });
   handlers.push(context.ui.handle('workspace-menu', () => [
-    ...machines.map((machine) => ({
-      key: machine.id,
-      label: machine.name,
-      hint: machine.host,
-      error: failures.get(machine.id),
-    })),
-    ...(settings.codex.enabled ? machines.map((machine) => ({
-      key: `codex:${machine.id}`,
-      label: `codex + ${machine.name}`,
-      hint: machine.host,
-      error: failures.get(machine.id),
-    })) : []),
+    ...machines.map((machine) => menuEntry(machine)),
+    ...(settings.codex.enabled ? machines.map((machine) => menuEntry(machine, true)) : []),
   ]));
   handlers.push(context.ui.handle('workspace-create', async ({ key, cwd, type }: { key: string; cwd?: string; type?: string }) => {
     // Menu entries carry the type in the key; a programmatic caller passes it beside a plain machine key.
@@ -641,7 +642,7 @@ export async function activate(context: MainContext) {
       }
     }
     const workspace: Workspace = codex
-      ? { id: randomUUID(), machineId: machine.id, type: 'codex', name: `codex + ${machine.name}` }
+      ? { id: randomUUID(), machineId: machine.id, type: 'codex', name: codexLabel(machine) }
       : { id: randomUUID(), machineId: machine.id, cwd };
     workspaces.push(workspace);
     active = workspace.id;

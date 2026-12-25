@@ -11,7 +11,7 @@ const stateOf = (page, at) => row(page, at).getAttribute('data-state');
 const inState = (page, state) => tabs(page).and(page.locator(`[data-state="${state}"]`)).first();
 // Input typed into a pane only reaches its shell once that pane is the one in front.
 const firstPaneInFront = (page) => until(() => page.evaluate((selector) => document.querySelector(selector) === document.querySelectorAll('.terminal-pane')[0], ACTIVE_TERMINAL));
-// At least QUIET in main.ts.
+// At least quietDelay in main.ts.
 const quiet = 2000;
 // One row's turn through that quiet: it answers false the moment a finish is drawn, and true when a quiet passes.
 const noFinish = async (page, at) => {
@@ -29,7 +29,7 @@ const noFinish = async (page, at) => {
   return true;
 };
 
-// Under SUSTAINED in main.ts.
+// Under sustainedDelay in main.ts.
 const beforeWorking = 600;
 // Writes for two seconds: long enough to turn the row working, then quiet enough after it to finish.
 const lastingBurst = 'for i in 1 2 3 4 5 6 7; do echo TICK; sleep 0.3; done';

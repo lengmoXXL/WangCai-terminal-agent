@@ -6,6 +6,7 @@ export type Font = { family: string; size: number; lineHeight: number };
 export type CodexSettings = { enabled: boolean; command: string; remoteCommand: string; args: string[] };
 export type Settings = Profile & { font: Font; gpuAcceleration: boolean; images: { maxCount: number }; codex: CodexSettings };
 export const maxImageBytes = 16 * 1024 * 1024;
+export const imageTooLarge = `Image exceeds ${maxImageBytes / (1024 * 1024)} MiB`;
 // machineId is the machine the workspace works on and cwd its directory there, for every kind. A codex
 // workspace's terminal runs locally (its TUI talks to a codex app-server); no cwd yet means the prompt is up.
 export interface Workspace { id: string; machineId: string; sessionId?: string; cwd?: string; name?: string; manual?: boolean; type?: 'codex' }

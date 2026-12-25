@@ -29,7 +29,7 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
       const wanted = paths.map((text) => ({
         text,
         key: `${host.machine.id}\0${cwd}\0${text}`,
-        path: posix.isAbsolute(text) ? posix.resolve(text) : posix.resolve(cwd, text),
+        path: posix.resolve(cwd, text),
       }));
       const listings = new Map<string, Promise<DirectoryEntry[]>>();
       // One look per path, all of them at once: a remote machine answers a batch in one round trip
@@ -66,7 +66,7 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
       if (!host) throw new Error('Machine is not connected');
       const cwd = await cwdOf(sessionId);
       if (cwd === undefined) throw new Error('Workspace has no directory yet');
-      const path = posix.isAbsolute(location.path) ? posix.resolve(location.path) : posix.resolve(cwd, location.path);
+      const path = posix.resolve(cwd, location.path);
       const stat = await host.node.fs.stat(path);
       if (!stat) return;
       await context.window.publish('onclick', { type: stat.isDirectory ? 'directory' : 'file', machine: host.machine, ...location, path });

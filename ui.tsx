@@ -12,7 +12,7 @@ import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
 import { terminalOutput } from './output';
 import { drawScrollbar } from './scrollbar';
-import { maxImageBytes, terminalMachineOf } from './shared';
+import { imageTooLarge, maxImageBytes, terminalMachineOf } from './shared';
 import type { Config, MachineState, Session, Settings, WangcaiAPI, Workspace } from './shared';
 import '@xterm/xterm/css/xterm.css';
 import './style.css';
@@ -38,7 +38,7 @@ const inactiveCursor = (given: Theme) => {
   const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
   return `rgb(${r}, ${g}, ${b})`;
 };
-const xtermTheme = (given: Theme, focused = true) => ({
+const xtermTheme = (given: Theme, focused: boolean) => ({
   ...given,
   selectionBackground: given.selection,
   ...(!focused && { cursor: inactiveCursor(given), cursorAccent: given.foreground }),
@@ -46,9 +46,9 @@ const xtermTheme = (given: Theme, focused = true) => ({
 
 declare global { interface Window { wangcai: PluginBridge } }
 
-const OUTPUT_REPORT = 250;
+const outputReportDelay = 250;
 // A window torn off for one workspace draws only that workspace, whatever the shared provider reports in front.
-const pinned = new URLSearchParams(location.search).get('detached') ?? undefined;
+const pinned = new URLSearchParams(location.search).get('detached') || undefined;
 
 // Electron's WebSocketStream stops pulling from the network when xterm needs to catch up.
 declare class WebSocketStream {
@@ -188,7 +188,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
             }
             // A hidden workspace still reports activity while its shell is producing output.
             const now = Date.now();
-            if (now - lastReport >= OUTPUT_REPORT) {
+            if (now - lastReport >= outputReportDelay) {
               lastReport = now;
               void api.activity(session.id).catch(() => {});
             }
@@ -244,7 +244,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       event.stopImmediatePropagation();
       pasting = pasting.then(async () => {
         if (!connection?.ready || replaying) return;
-        if (image.size > maxImageBytes) throw new Error('Image exceeds 16 MiB');
+        if (image.size > maxImageBytes) throw new Error(imageTooLarge);
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result as string);
@@ -326,19 +326,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
     requestAnimationFrame(() => report.current?.());
   }, [active, connected, generation]);
 
-  // A key that shows this workspace leaves the keys on the page, and the pane in front is what takes them. A press that
-  // only leaves a field shows no page, so the keys stay where that press left them.
-  useEffect(() => {
-    const page = element.current?.closest<HTMLElement>('[data-plugin]');
-    if (!page) return;
-    const focus = () => { if (frontSessionId === session.id) terminal.current?.focus(); };
-    page.addEventListener('wangcai:shown', focus);
-    // A page a key showed is focused before the pane in it exists, so it is taken here as well.
-    if (page === document.activeElement) focus();
-    return () => page.removeEventListener('wangcai:shown', focus);
-  }, []);
-
-  return <div className={`terminal-pane ${active ? 'active' : ''}`}>
+  return <div className={`terminal-pane ${active ? 'active' : ''}`} data-session={session.id}>
     <div className="terminal-surface" ref={element} />
     {reconnecting && <div className="terminal-reconnecting">正在重连…</div>}
   </div>;
@@ -359,15 +347,6 @@ function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Wo
   // The field takes the keys whenever it can: when it mounts, and when a failed open has left it usable again, as the
   // window may have handed the keys to the page while the field was disabled.
   useEffect(() => { if (!busy) input.current?.focus(); }, [busy]);
-  // The window hands the keys to a page by focusing it and telling it so: the field answers by taking them, as the
-  // terminal pane does, or the keys would stay on the page around it.
-  useEffect(() => {
-    const page = input.current?.closest<HTMLElement>('[data-plugin]');
-    if (!page) return;
-    const shown = () => input.current?.focus();
-    page.addEventListener('wangcai:shown', shown);
-    return () => page.removeEventListener('wangcai:shown', shown);
-  }, []);
   const cut = value.lastIndexOf('/');
   const parent = value.slice(0, cut + 1);
   const prefix = value.slice(cut + 1);
@@ -441,10 +420,17 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
   const [detachedReady, setDetachedReady] = useState(pinned !== undefined);
   const clearedByDetach = useRef(false);
   const reopening = useRef(false);
+  const area = useRef<HTMLDivElement>(null);
+  const areaReady = Boolean(config) && (pinned !== undefined || detachedReady);
 
   useEffect(() => {
     const off = api.onState((state) => setStates((states) => ({ ...states, [state.machineId]: state })));
     const isDetached = (id: string | undefined) => id !== undefined && detached.current.includes(id);
+    const setFront = (workspaceId: string | undefined, sessionId: string | undefined) => {
+      activeId.current = workspaceId;
+      frontSessionId = sessionId;
+      setActive(workspaceId);
+    };
     const apply = (next: Config) => {
       let nextActive: string | undefined;
       if (pinned) nextActive = pinned;
@@ -455,9 +441,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
         const current = activeId.current;
         nextActive = clearedByDetach.current || isDetached(current) ? undefined : current;
       }
-      activeId.current = nextActive;
-      frontSessionId = next.workspaces.find((workspace) => workspace.id === nextActive)?.sessionId;
-      setActive(nextActive);
+      setFront(nextActive, next.workspaces.find((workspace) => workspace.id === nextActive)?.sessionId);
       setConfig(next);
       setConfigFailed(false);
     };
@@ -465,9 +449,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     const offActive = context.global.subscribe<WorkspaceActive | null>('workspace:active', (value) => {
       if (pinned || !value || isDetached(value.workspaceId)) return;
       clearedByDetach.current = false;
-      activeId.current = value.workspaceId;
-      frontSessionId = value.sessionId;
-      setActive(value.workspaceId);
+      setFront(value.workspaceId, value.sessionId);
     });
     let heardDetached = false;
     const applyDetached = (ids: string[]) => {
@@ -480,9 +462,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
       const current = activeId.current;
       if (!current || !next.includes(current)) return;
       clearedByDetach.current = true;
-      activeId.current = undefined;
-      frontSessionId = undefined;
-      setActive(undefined);
+      setFront(undefined, undefined);
     };
     const offDetached = context.global.subscribe<string[]>('core:detached', (ids) => {
       heardDetached = true;
@@ -514,6 +494,23 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     toldError.current = machineError;
     context.notify.error(machineError);
   }, [machineError, machineConnected]);
+  // A key that shows this workspace leaves the keys on the page, and whichever field is in front takes them.
+  useEffect(() => {
+    const container = area.current;
+    const page = container?.closest<HTMLElement>('[data-plugin]');
+    if (!container || !page) return;
+    const focus = () => {
+      const prompt = container.querySelector<HTMLElement>('.codex-prompt input');
+      if (prompt) { prompt.focus(); return; }
+      const pane = [...container.querySelectorAll<HTMLElement>('.terminal-pane')]
+        .find((item) => item.dataset.session === frontSessionId);
+      pane?.querySelector<HTMLElement>('.xterm-helper-textarea')?.focus({ preventScroll: true });
+    };
+    page.addEventListener('wangcai:shown', focus);
+    // A page a key showed is focused before the pane in it exists, so it is taken here as well.
+    if (page === document.activeElement) focus();
+    return () => page.removeEventListener('wangcai:shown', focus);
+  }, [areaReady]);
   if (!config) return <div className="loading">{configFailed
     ? <button type="button" onClick={() => setReload((value) => value + 1)}>配置加载失败，点击重试</button>
     : '正在打开 旺财…'}</div>;
@@ -531,7 +528,7 @@ function App({ context, profile }: { context: UiContext; profile: Settings }) {
     ? config.workspaces.filter((workspace) => workspace.id === pinned)
     : config.workspaces.filter((workspace) => !detachedIds.includes(workspace.id));
   // The exited pane keeps the keys, so Enter is taken here before the terminal sees it; a focused button takes its own Enter.
-  return <div className="terminal-area" onKeyDownCapture={(event) => {
+  return <div className="terminal-area" ref={area} onKeyDownCapture={(event) => {
     if (!exited || event.key !== 'Enter' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if ((event.target as HTMLElement).closest('button')) return;
     event.preventDefault();

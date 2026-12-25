@@ -174,16 +174,18 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
       return rows.get(at);
     };
 
+    const readFragments = (fragments: Row['fragments'], prefix = '') => fragments.flatMap(fragment => {
+      const read = fileLocation(prefix + fragment.text);
+      return read !== undefined && read.path.length <= maxPathLength ? [{ fragment, location: read }] : [];
+    });
+
     const deepen = async (parts: Part[], at: number, location: Reading, found: MachinePath): Promise<Chain | undefined> => {
       // What the rows read so far say together, as they are printed.
       const text = parts.map(part => part.text).join('');
       const best = found.exists ? { parts, found, text, location } : undefined;
       const next = rowAt(at + 1);
       if (!next) return best;
-      const kids = next.fragments.flatMap(fragment => {
-        const read = fileLocation(text + fragment.text);
-        return read !== undefined && read.path.length <= maxPathLength ? [{ fragment, location: read }] : [];
-      });
+      const kids = readFragments(next.fragments, text);
       if (!kids.length) return best;
       const answers = await probe(kids.map(kid => kid.location.path));
       let deepest = best;
@@ -196,10 +198,7 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
       return deepest;
     };
 
-    const roots = row.fragments.flatMap(fragment => {
-      const read = fileLocation(fragment.text);
-      return read !== undefined && read.path.length <= maxPathLength ? [{ fragment, location: read }] : [];
-    });
+    const roots = readFragments(row.fragments);
     const answers = await probe(roots.map(root => root.location.path));
     const candidates: Candidate[] = [];
     for (const root of roots) {
