@@ -10,8 +10,8 @@ const { withWindow, createWorkspace, lists, tabs } = require('./terminal-agent-u
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: 'pipe' });
 
 test('the row says what git makes of the workspace', { timeout: 180000 }, () => withWindow('wangcai-terminal-agent-git', lists, async ({ home, page }) => {
-  // A repository whose branch is one commit ahead (not pushed) and one behind (not pulled), with a change in the tree. The
-  // workspace's own directory is the repository, so its remote and the second clone live beside the home, not in it.
+  // A repository whose branch is one commit ahead (not pushed) and one behind (not pulled), with a tracked change in the
+  // tree. The workspace's own directory is the repository, so its remote and the second clone live beside the home, not in it.
   const outside = mkdtempSync(join(tmpdir(), 'wangcai-git-'));
   try {
     const origin = join(outside, 'origin.git');
@@ -34,7 +34,7 @@ test('the row says what git makes of the workspace', { timeout: 180000 }, () => 
     git(other, 'commit', '-qm', 'three');
     git(other, 'push', '-q', 'origin', 'main');
     git(home, 'fetch', '-q', 'origin');
-    writeFileSync(join(home, 'dirty.txt'), 'dirty');
+    writeFileSync(join(home, 'a.txt'), 'changed');
     await createWorkspace(page);
     const row = tabs(page).first();
     const cell = row.locator('.git');

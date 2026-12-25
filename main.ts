@@ -554,7 +554,7 @@ export async function activate(context: MainContext) {
   // most.
   const followRefresh = 1000;
   // A commit made in a terminal, or a fetch made elsewhere, changes what the row should say.
-  const gitRefresh = 30_000;
+  const gitRefresh = 5000;
   const follow = alone(async () => {
     let changed = false;
     for await (const { workspace, at } of terminals()) {
@@ -585,7 +585,7 @@ export async function activate(context: MainContext) {
       try {
         const env = { GIT_OPTIONAL_LOCKS: '0' };
         const run = (...args: string[]) => node.subprocess.exec('git', args, { cwd, env });
-        const status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch');
+        const status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch', '--untracked-files=no');
         if (status.code === 0) report('workspace-git', workspace.id, { git: parseGitStatus(status.stdout) });
         // When `status` fails, only a directory git cannot work in is no repository; the exit code decides, because the
         // message git prints is translated.
