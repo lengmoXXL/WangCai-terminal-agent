@@ -65,16 +65,19 @@ function machineList(given: unknown[], warn: (message: string) => void): Machine
 /** What a provider reports in the `git` of a `workspace-git` payload, as the `@lengmoxxl/sdk` README describes it. */
 type WorkspaceGit = { branch: string; ahead: number; behind: number; dirty: boolean };
 
-/** What `git status --porcelain=v2 --branch` printed in a repository. */
-function parseGitStatus(stdout: Uint8Array): WorkspaceGit {
+/** What `git status --porcelain=v2 --branch` printed: the workspace state and whether any untracked entry appeared. */
+function parseGitStatus(stdout: Uint8Array) {
   const lines = Buffer.from(stdout).toString().split('\n');
   const head = lines.find((line) => line.startsWith('# branch.head '));
   const counts = lines.find((line) => line.startsWith('# branch.ab '))?.split(/\s+/).slice(2) ?? [];
   return {
-    branch: head?.slice('# branch.head '.length).trim() ?? '',
-    ahead: Number(counts[0]?.slice(1)) || 0,
-    behind: Number(counts[1]?.slice(1)) || 0,
-    dirty: lines.some((line) => line !== '' && !line.startsWith('#')),
+    git: {
+      branch: head?.slice('# branch.head '.length).trim() ?? '',
+      ahead: Number(counts[0]?.slice(1)) || 0,
+      behind: Number(counts[1]?.slice(1)) || 0,
+      dirty: lines.some((line) => line !== '' && !line.startsWith('#')),
+    } satisfies WorkspaceGit,
+    untracked: lines.some((line) => line.startsWith('? ')),
   };
 }
 
@@ -553,8 +556,11 @@ export async function activate(context: MainContext) {
   // A row is named after the directory its shell is in, and a directory read is cheap enough to keep that a second behind at
   // most.
   const followRefresh = 1000;
-  // A commit made in a terminal, or a fetch made elsewhere, changes what the row should say.
+  // One 5-second poll checks tracked changes; every 6th poll also checks untracked files.
   const gitRefresh = 5000;
+  const untrackedEvery = 6;
+  const untrackedDirtyAt = new Map<string, string>();
+  let gitPasses = 0;
   const follow = alone(async () => {
     let changed = false;
     for await (const { workspace, at } of terminals()) {
@@ -579,17 +585,30 @@ export async function activate(context: MainContext) {
     if (changed || announcedFront?.cwd === null) await announce();
   });
   const readGit = alone(async () => {
+    const checkUntracked = ++gitPasses % untrackedEvery === 0;
     for await (const { workspace, at } of terminals()) {
       if (!locationIsCurrent(workspace, at)) continue;
       const { node, cwd } = at;
       try {
         const env = { GIT_OPTIONAL_LOCKS: '0' };
         const run = (...args: string[]) => node.subprocess.exec('git', args, { cwd, env });
-        const status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch', '--untracked-files=no');
-        if (status.code === 0) report('workspace-git', workspace.id, { git: parseGitStatus(status.stdout) });
+        const status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch',
+          `--untracked-files=${checkUntracked ? 'normal' : 'no'}`);
+        if (status.code === 0) {
+          const { git, untracked } = parseGitStatus(status.stdout);
+          if (checkUntracked) {
+            if (untracked) untrackedDirtyAt.set(workspace.id, cwd);
+            else untrackedDirtyAt.delete(workspace.id);
+          }
+          if (untrackedDirtyAt.get(workspace.id) === cwd) git.dirty = true;
+          report('workspace-git', workspace.id, { git });
+        }
         // When `status` fails, only a directory git cannot work in is no repository; the exit code decides, because the
         // message git prints is translated.
-        else if ((await run('rev-parse', '--is-inside-work-tree')).code !== 0) report('workspace-git', workspace.id, { git: null });
+        else if ((await run('rev-parse', '--is-inside-work-tree')).code !== 0) {
+          untrackedDirtyAt.delete(workspace.id);
+          report('workspace-git', workspace.id, { git: null });
+        }
       } catch {
         // Nothing to say: the machine or the directory is gone.
       }
@@ -699,6 +718,7 @@ export async function activate(context: MainContext) {
     agentStates.delete(id);
     forget('workspace-status', id);
     forget('workspace-git', id);
+    untrackedDirtyAt.delete(id);
     acknowledged.delete(id);
     clearTimeout(quietTimers.get(id));
     quietTimers.delete(id);
@@ -743,6 +763,7 @@ export async function activate(context: MainContext) {
   return async () => {
     clearInterval(followTimer);
     clearInterval(gitTimer);
+    untrackedDirtyAt.clear();
     for (const timer of quietTimers.values()) clearTimeout(timer);
     quietTimers.clear();
     for (const remove of handlers) remove();

@@ -10,8 +10,8 @@ const { withWindow, createWorkspace, lists, tabs } = require('./terminal-agent-u
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: 'pipe' });
 
 test('the row says what git makes of the workspace', { timeout: 180000 }, () => withWindow('wangcai-terminal-agent-git', lists, async ({ home, page }) => {
-  // A repository whose branch is one commit ahead (not pushed) and one behind (not pulled), with a tracked change in the
-  // tree. The workspace's own directory is the repository, so its remote and the second clone live beside the home, not in it.
+  // A repository whose branch is one commit ahead (not pushed) and one behind (not pulled), with a change in the tree. The
+  // workspace's own directory is the repository, so its remote and the second clone live beside the home, not in it.
   const outside = mkdtempSync(join(tmpdir(), 'wangcai-git-'));
   try {
     const origin = join(outside, 'origin.git');
@@ -38,10 +38,28 @@ test('the row says what git makes of the workspace', { timeout: 180000 }, () => 
     await createWorkspace(page);
     const row = tabs(page).first();
     const cell = row.locator('.git');
+    const mark = row.locator('.changes');
+    const cleanTitle = 'main · 1 个提交待拉取 · 1 个提交待推送';
+    const dirtyTitle = `${cleanTitle} · 有未提交的修改`;
     // The repository is asked about on a timer, and the row is patched where it stands.
     await until(async () => (await cell.textContent()) === '↓1↑1');
-    assert.equal(await cell.getAttribute('title'), 'main · 1 个提交待拉取 · 1 个提交待推送 · 有未提交的修改');
-    assert.equal(await row.locator('.changes').textContent(), '*', 'the change in the tree marks the name');
+    await until(async () => (await cell.getAttribute('title')) === dirtyTitle, { timeout: 10000 });
+    assert.equal(await mark.textContent(), '*', 'the tracked change marks the name');
+
+    writeFileSync(join(home, 'a.txt'), 'a');
+    await until(async () => (await cell.getAttribute('title')) === cleanTitle, { timeout: 10000 });
+    await until(() => mark.isHidden());
+    writeFileSync(join(home, 'dirty.txt'), 'dirty');
+    await until(async () => (await cell.getAttribute('title')) === dirtyTitle);
+    assert.ok(await mark.isVisible(), 'the untracked file marks the name');
+
+    await page.waitForTimeout(6000);
+    assert.equal(await cell.getAttribute('title'), dirtyTitle, 'a tracked-only poll keeps the untracked dirty state');
+    assert.ok(await mark.isVisible());
+
+    rmSync(join(home, 'dirty.txt'));
+    await until(async () => (await cell.getAttribute('title')) === cleanTitle);
+    await until(() => mark.isHidden());
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
