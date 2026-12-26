@@ -31,12 +31,12 @@ export const config = {
 };
 
 const localMachine: Machine = { id: 'local', name: '本机' };
-const codexLabel = (machine: Machine) => `codex + ${machine.name}`;
 
 // The environment a machine asks for: strings only, so a mistyped value drops out instead of reaching a node.
 function machineEnvironment(input: unknown): Record<string, string> | undefined {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
   const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries((input ?? {}) as Record<string, unknown>)) {
+  for (const [name, value] of Object.entries(input)) {
     if (typeof value === 'string') env[name] = value;
   }
   return Object.keys(env).length ? env : undefined;
@@ -101,16 +101,15 @@ export async function activate(context: MainContext) {
   // What the sidebar was told about each workspace, by topic: a value goes out only when it changes, and a value that
   // cannot be worked out is not sent at all — the row keeps what it last said until it is told again.
   const reported = new Map<string, string>();
-  const toldKey = (topic: string, id: string) => `${topic} ${id}`;
   function report(topic: string, id: string, payload: Record<string, unknown>) {
-    const key = toldKey(topic, id);
+    const key = `${topic} ${id}`;
     const shape = JSON.stringify(payload);
     if (reported.get(key) === shape) return;
     reported.set(key, shape);
     void context.global.publish(topic, { id, ...payload });
   }
   function forget(topic: string, id: string) {
-    reported.delete(toldKey(topic, id));
+    reported.delete(`${topic} ${id}`);
   }
   // Completions the person has already looked at, by workspace.
   const acknowledged = new Set<string>();
@@ -136,11 +135,8 @@ export async function activate(context: MainContext) {
   const sustainedDelay = 1000;
   const bursts = new Map<string, { start: number; last: number }>();
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  function workspaceOfSession(sessionId: string) {
-    return workspaces.find((workspace) => workspace.sessionId === sessionId);
-  }
   function sawOutput(sessionId: string) {
-    const workspace = workspaceOfSession(sessionId);
+    const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
     if (!workspace) return;
     const now = Date.now();
     const burst = bursts.get(workspace.id);
@@ -172,8 +168,8 @@ export async function activate(context: MainContext) {
     }
   }
 
-  function save() {
-    if (lifetime.signal.aborted) return;
+  function save(force = false) {
+    if (lifetime.signal.aborted && !force) return;
     writeFileSync(`${path}.tmp`, JSON.stringify({ workspaces, ...(Object.keys(codexStored).length ? { codexServers: codexStored } : {}) }, null, 2));
     renameSync(`${path}.tmp`, path);
   }
@@ -231,7 +227,7 @@ export async function activate(context: MainContext) {
   }
 
   // Codex mode: the TUI runs locally, a local or remote `codex app-server` does the work.
-  type CodexServer = { localSocket: string; forwardId?: string };
+  type CodexServer = { localSocket: string; forwardId?: string; remoteSocket?: string };
   const codexLive = new Map<string, CodexServer>();
   const codexStarting = new Map<string, Promise<CodexServer>>();
   const quote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
@@ -255,8 +251,6 @@ export async function activate(context: MainContext) {
   function codexServer(machine: Machine, local: MachineConnection, sessions: Session[]): Promise<CodexServer> {
     const starting = codexStarting.get(machine.id);
     if (starting) return starting;
-    const live = codexLive.get(machine.id);
-    if (live && (!live.forwardId || sessions.some((session) => session.id === live.forwardId && session.exit_code === null))) return Promise.resolve(live);
     const result = (async () => {
       // The default managed daemon is durable and shared; starting it is idempotent and reports its control socket.
       // The host injects the machine's environment with its variables expanded; passing it raw here would override that.
@@ -265,15 +259,19 @@ export async function activate(context: MainContext) {
       if (!socketPath) throw new Error(started.stderr.toString().trim() || 'codex daemon 未返回 socket');
       if (!machine.host) {
         // The local daemon's control socket is already here; the TUI connects to it without a forward.
+        const live = codexLive.get(machine.id);
+        if (live?.localSocket === socketPath) return live;
         const server: CodexServer = { localSocket: socketPath };
         codexLive.set(machine.id, server);
         return server;
       }
       const stored = codexStored[machine.id];
-      if (stored?.remoteSocket === socketPath && sessions.some((session) => session.id === stored.forwardId && session.exit_code === null)
-        && await forwardListening(stored.localSocket)) {
-        codexLive.set(machine.id, stored);
-        return stored;
+      const existing = stored ?? codexLive.get(machine.id);
+      if (existing?.remoteSocket === socketPath && existing.forwardId
+        && sessions.some((session) => session.id === existing.forwardId && session.exit_code === null)
+        && await forwardListening(existing.localSocket)) {
+        codexLive.set(machine.id, existing);
+        return existing;
       }
       if (stored) await closeCodexForward(local, sessions, stored.forwardId);
       // Keep the endpoint the TUI was launched with. A colon in a host name would split ssh's -L argument.
@@ -307,6 +305,10 @@ export async function activate(context: MainContext) {
         await pty.detach();
       } catch (error) {
         await local.pty.close(forward.id).catch(() => {});
+        if (codexStored[machine.id] === server) {
+          delete codexStored[machine.id];
+          save(true);
+        }
         throw error;
       }
       codexLive.set(machine.id, server);
@@ -364,20 +366,37 @@ export async function activate(context: MainContext) {
     const args = settings.codex.args.filter((arg): arg is string => typeof arg === 'string');
     const pty = await node.pty.attach(sessionId);
     // exec replaces the shell, so the session exits when codex does.
-    await pty.write(`exec ${settings.codex.command} --remote ${quote(`unix://${server.localSocket}`)} --cd ${quote(workspace.cwd)}${args.map((arg) => ` ${quote(arg)}`).join(' ')}\n`);
+    await pty.write(`exec ${quote(settings.codex.command)} --remote ${quote(`unix://${server.localSocket}`)} --cd ${quote(workspace.cwd)}${args.map((arg) => ` ${quote(arg)}`).join(' ')}\n`);
     await pty.detach();
+  }
+
+  async function resolveCodexDirectory(machineId: string, input: string) {
+    const trimmed = input.trim();
+    if (!trimmed) throw new Error('请输入工作目录');
+    const node = nodeFor(machineId)!;
+    const path = await machinePath(machineId, node, trimmed);
+    if (!(await node.fs.stat(path))?.isDirectory) throw new Error(`目录不存在: ${path}`);
+    return path;
   }
 
   /** Answers a codex workspace's directory: validate it on the machine, name the row, start the terminal. The caller opens the machine and saves. */
   async function openCodex(workspace: Workspace, given: string) {
-    const trimmed = given.trim();
-    if (!trimmed) throw new Error('请输入工作目录');
-    const node = nodeFor(workspace.machineId)!;
-    const path = await machinePath(workspace.machineId, node, trimmed);
-    if (!(await node.fs.stat(path))?.isDirectory) throw new Error(`目录不存在: ${path}`);
+    const path = await resolveCodexDirectory(workspace.machineId, given);
+    const previous = { cwd: workspace.cwd, name: workspace.name, sessionId: workspace.sessionId };
     workspace.cwd = path;
     if (!workspace.manual) workspace.name = posix.basename(workspace.cwd) || '/';
-    await ensure(workspace);
+    try {
+      await ensure(workspace);
+    } catch (error) {
+      workspace.cwd = previous.cwd;
+      workspace.name = previous.name;
+      if (workspace.sessionId !== previous.sessionId) {
+        if (workspace.sessionId !== undefined) await nodeFor('local')?.pty.close(workspace.sessionId).catch(() => {});
+        workspace.sessionId = previous.sessionId;
+      }
+      save(true);
+      throw error;
+    }
   }
 
   const startingTerminals = new Map<string, Promise<void>>();
@@ -470,7 +489,7 @@ export async function activate(context: MainContext) {
   }
 
   function hostOf(sessionId: string) {
-    const workspace = workspaceOfSession(sessionId);
+    const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
     const machine = machines.find((machine) => machine.id === workspace?.machineId);
     const node = machine && nodeFor(machine.id);
     if (!machine || !node) return undefined;
@@ -479,7 +498,7 @@ export async function activate(context: MainContext) {
 
   // The directory a session's paths resolve against, read from the workspace's own location rather than the pty here.
   async function cwdOf(sessionId: string) {
-    const workspace = workspaceOfSession(sessionId);
+    const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
     if (!workspace) return undefined;
     const at = await located(workspace);
     if (at && locationIsCurrent(workspace, at)) return at.cwd;
@@ -539,14 +558,21 @@ export async function activate(context: MainContext) {
     }
   }
 
-  // A pass that takes a while is not run on top of the one still going.
+  // A pass that takes a while is not run on top of the one still going; a call made during one runs after it.
   function alone(pass: () => Promise<void>) {
     let running = false;
+    let pending = false;
     return async () => {
-      if (running) return;
+      if (running) {
+        pending = true;
+        return;
+      }
       running = true;
       try {
-        await pass();
+        do {
+          pending = false;
+          await pass();
+        } while (pending);
       } finally {
         running = false;
       }
@@ -636,7 +662,7 @@ export async function activate(context: MainContext) {
   }));
   const menuEntry = (machine: Machine, codex = false) => ({
     key: `${codex ? 'codex:' : ''}${machine.id}`,
-    label: codex ? codexLabel(machine) : machine.name,
+    label: codex ? `codex + ${machine.name}` : machine.name,
     hint: machine.host,
     error: failures.get(machine.id),
   });
@@ -660,13 +686,27 @@ export async function activate(context: MainContext) {
         throw error;
       }
     }
+    const path = codex && cwd ? await resolveCodexDirectory(machine.id, cwd) : undefined;
     const workspace: Workspace = codex
-      ? { id: randomUUID(), machineId: machine.id, type: 'codex', name: codexLabel(machine) }
+      ? { id: randomUUID(), machineId: machine.id, type: 'codex', name: `codex + ${machine.name}`, ...(path ? { cwd: path } : {}) }
       : { id: randomUUID(), machineId: machine.id, cwd };
+    const previousActive = active;
     workspaces.push(workspace);
     active = workspace.id;
-    if (!codex) await ensure(workspace);
-    else if (cwd) await openCodex(workspace, cwd);
+    try {
+      if (!codex) await ensure(workspace);
+      else if (cwd) await openCodex(workspace, cwd);
+    } catch (error) {
+      workspaces = workspaces.filter((item) => item !== workspace);
+      active = previousActive;
+      if (workspace.sessionId !== undefined) {
+        await nodeFor(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {});
+      }
+      if (codex) await releaseCodex(workspace.machineId).catch(() => {});
+      save(true);
+      await announce();
+      throw error;
+    }
     save();
     await announce();
     return { id: workspace.id };
@@ -674,10 +714,17 @@ export async function activate(context: MainContext) {
   handlers.push(context.ui.handle('codex-open', async ({ id, cwd }: { id: string; cwd: string }) => {
     const workspace = workspaces.find((item) => item.id === id);
     if (!workspace || workspace.type !== 'codex') throw new Error('Unknown workspace');
-    await open(workspace.machineId);
-    await openCodex(workspace, cwd);
-    save();
-    await announce();
+    try {
+      await open(workspace.machineId);
+      failures.delete(workspace.machineId);
+      await openCodex(workspace, cwd);
+      save();
+      await announce();
+    } catch (error) {
+      failures.set(workspace.machineId, error instanceof Error ? error.message : String(error));
+      await announce();
+      throw error;
+    }
   }));
   handlers.push(context.ui.handle('codex-directories', async ({ id, path }: { id: string; path: string }) => {
     const workspace = workspaces.find((item) => item.id === id);

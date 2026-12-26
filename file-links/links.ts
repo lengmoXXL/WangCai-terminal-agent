@@ -291,9 +291,10 @@ function cellWalker(term: Terminal, row: number) {
   const buffer = term.buffer.active;
   const cell = buffer.getNullCell();
   const line = buffer.getLine(row)!;
+  let x = 0;
+  let read = 0;
   return (offset: number, end = false): IBufferCellPosition => {
-    let read = 0;
-    for (let x = 0; x < line.length; x++) {
+    for (; x < line.length; x++) {
       line.getCell(x, cell);
       const width = Math.max(1, cell.getWidth());
       // Cursor positioning can leave empty cells, which xterm reads as spaces.
