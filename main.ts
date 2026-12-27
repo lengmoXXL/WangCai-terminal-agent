@@ -106,7 +106,12 @@ export async function activate(context: MainContext) {
     const shape = JSON.stringify(payload);
     if (reported.get(key) === shape) return;
     reported.set(key, shape);
-    void context.global.publish(topic, { id, ...payload });
+    void context.global.publish(topic, { id, ...payload })
+      .catch((error: Error) => {
+        // Roll back the cached shape so the next pass can retry this update.
+        if (reported.get(key) === shape) reported.delete(key);
+        context.log.warn(`Report ${topic}: ${error.message}`);
+      });
   }
   function forget(topic: string, id: string) {
     reported.delete(`${topic} ${id}`);
@@ -200,15 +205,17 @@ export async function activate(context: MainContext) {
           states.set(id, state);
           context.ui.publish('state', state);
           if (id === 'local' && value.status === 'connected' && value.generation !== previous?.generation) {
-            for (const machineId of Object.keys(codexStored)) void releaseCodex(machineId).catch(() => {});
+            for (const machineId of Object.keys(codexStored)) void releaseCodex(machineId).catch(() => {
+              // A stale forward is released again on the next reconnect; one failed release must not block the rest.
+            });
           }
-          void announce();
+          void announce().catch((error: Error) => context.log.warn(`Announce: ${error.message}`));
         });
         return node;
       } catch (error) {
         connections.delete(id);
         if (!lifetime.signal.aborted) {
-          const failed: MachineState = { ...state, status: 'disconnected', error: String(error) };
+          const failed: MachineState = { ...state, status: 'disconnected', error: error instanceof Error ? error.message : String(error) };
           states.set(id, failed);
           context.ui.publish('state', failed);
         }
@@ -244,7 +251,9 @@ export async function activate(context: MainContext) {
   function closeCodexForward(local: MachineConnection, sessions: Session[], id: string) {
     if (sessions.some((session) => session.id === id)) return local.pty.close(id);
     // Stored IDs from older versions can still refer to a connection-owned subprocess.
-    return local.subprocess.close(id).catch(() => {});
+    return local.subprocess.close(id).catch(() => {
+      // The compatibility ID may already be gone on the node; closing is best-effort.
+    });
   }
 
   /** Run SSH as a node-held terminal, which stays alive when the desktop disconnects. */
@@ -304,7 +313,9 @@ export async function activate(context: MainContext) {
         }
         await pty.detach();
       } catch (error) {
-        await local.pty.close(forward.id).catch(() => {});
+        await local.pty.close(forward.id).catch(() => {
+          // The failed forward may already be gone; the original error below is what the caller needs.
+        });
         if (codexStored[machine.id] === server) {
           delete codexStored[machine.id];
           save(true);
@@ -329,7 +340,9 @@ export async function activate(context: MainContext) {
     if (hasCodexWorkspace(machineId)) return;
     const starting = codexStarting.get(machineId);
     if (starting) {
-      await starting.catch(() => {});
+      await starting.catch(() => {
+        // The failed start already reported to its caller; release still clears whatever it stored.
+      });
       if (hasCodexWorkspace(machineId)) return;
     }
     const stored = codexStored[machineId];
@@ -360,7 +373,9 @@ export async function activate(context: MainContext) {
     const server = await codexServer(machine, node, sessions);
     // The TUI is daemon-held: if it survived, rejoin it; the forward is re-established at the same socket, so it reconnects.
     if (!workspaces.includes(workspace) || session?.exit_code === null) return;
-    if (workspace.sessionId !== undefined) await node.pty.close(workspace.sessionId).catch(() => {});
+    if (workspace.sessionId !== undefined) await node.pty.close(workspace.sessionId).catch(() => {
+      // The old TUI may already have exited; a fresh session is started below either way.
+    });
     const sessionId = await startTerminal(workspace, node);
     if (!sessionId) return;
     const args = settings.codex.args.filter((arg): arg is string => typeof arg === 'string');
@@ -391,7 +406,9 @@ export async function activate(context: MainContext) {
       workspace.cwd = previous.cwd;
       workspace.name = previous.name;
       if (workspace.sessionId !== previous.sessionId) {
-        if (workspace.sessionId !== undefined) await nodeFor('local')?.pty.close(workspace.sessionId).catch(() => {});
+        if (workspace.sessionId !== undefined) await nodeFor('local')?.pty.close(workspace.sessionId).catch(() => {
+          // The rollback still restores the recorded session even if the new one already exited.
+        });
         workspace.sessionId = previous.sessionId;
       }
       save(true);
@@ -418,7 +435,9 @@ export async function activate(context: MainContext) {
     const node = nodeFor(workspace.machineId)!;
     const session = workspace.sessionId === undefined ? undefined : (await node.pty.list()).find((item) => item.id === workspace.sessionId);
     if (session?.exit_code === null) return;
-    if (workspace.sessionId !== undefined) await node.pty.close(workspace.sessionId).catch(() => {});
+    if (workspace.sessionId !== undefined) await node.pty.close(workspace.sessionId).catch(() => {
+      // The recorded shell may already have exited; a replacement is created below either way.
+    });
     // A cwd that is not a directory fails the create outright.
     const cwd = workspace.cwd && (await node.fs.stat(workspace.cwd))?.isDirectory ? workspace.cwd : undefined;
     await startTerminal(workspace, node, cwd);
@@ -429,7 +448,9 @@ export async function activate(context: MainContext) {
     const kind = workspace.type === 'codex' ? 'codex' : 'agent';
     const created = await node.pty.create({ rows: 24, cols: 80 }, { cwd, label: `${nameOf(workspace)} - ${kind}` });
     if (!canStart(workspace)) {
-      await node.pty.close(created.id).catch(() => {});
+      await node.pty.close(created.id).catch(() => {
+        // The workspace vanished while starting; its new shell is best-effort cleanup.
+      });
       return;
     }
     workspace.sessionId = created.id;
@@ -469,8 +490,14 @@ export async function activate(context: MainContext) {
     const list = rows();
     const shape = shapeOf(list);
     if (shape !== announced) {
+      const previous = announced;
       announced = shape;
-      await context.global.publish('workspaces', list);
+      try { await context.global.publish('workspaces', list); }
+      catch (error) {
+        // Roll back so the next pass publishes this list again instead of skipping it as already announced.
+        if (announced === shape) announced = previous;
+        throw error;
+      }
     }
     if (lifetime.signal.aborted) return;
     const workspace = workspaces.find((item) => item.id === active);
@@ -480,11 +507,18 @@ export async function activate(context: MainContext) {
       ? { machine, sessionId: session.id, workspaceId: workspace.id, name: nameOf(workspace) }
       : null;
     const previous = announcedFront;
-    announcedFront = { shape: JSON.stringify(front), workspaceId: front?.workspaceId, cwd: front ? workspace?.cwd : undefined };
-    if (forceFront || announcedFront.shape !== previous?.shape) {
-      await context.global.publish('workspace:active', front);
-    } else if (front && announcedFront.cwd !== previous?.cwd) {
-      await context.global.publish('workspace:cwd', front.workspaceId);
+    const next = { shape: JSON.stringify(front), workspaceId: front?.workspaceId, cwd: front ? workspace?.cwd : undefined };
+    announcedFront = next;
+    try {
+      if (forceFront || next.shape !== previous?.shape) {
+        await context.global.publish('workspace:active', front);
+      } else if (front && next.cwd !== previous?.cwd) {
+        await context.global.publish('workspace:cwd', front.workspaceId);
+      }
+    } catch (error) {
+      // Roll back so the next pass publishes this front again instead of skipping it as already announced.
+      if (announcedFront === next) announcedFront = previous;
+      throw error;
     }
   }
 
@@ -504,20 +538,29 @@ export async function activate(context: MainContext) {
     if (at && locationIsCurrent(workspace, at)) return at.cwd;
   }
 
-  /** Runs one script on a machine, with the arguments it reads as `$1`, `$2`, and so on. */
-  function shell(node: MachineConnection, script: string, ...args: string[]) {
-    // `$0` only names the script to the shell, and `/` is a directory every machine has, so nothing here
-    // depends on where the node itself was started.
-    return node.subprocess.exec('/bin/sh', ['-c', script, 'wangcai-terminal-agent', ...args], { cwd: '/' });
-  }
-
   const homes = new Map<string, Promise<string>>();
   function homeOf(machineId: string, node: MachineConnection) {
     let value = homes.get(machineId);
     if (!value) {
-      value = shell(node, 'printf %s "$HOME"')
-        .then((result) => result.code === 0 ? Buffer.from(result.stdout).toString().trim() : '')
-        .catch(() => '');
+      // `$0` only names the script to the shell, and `/` is a directory every machine has, so nothing here
+      // depends on where the node itself was started.
+      value = node.subprocess.exec('/bin/sh', ['-c', 'printf %s "$HOME"', 'wangcai-terminal-agent'], { cwd: '/' })
+        .then((result) => {
+          if (result.code === 0) return Buffer.from(result.stdout).toString().trim();
+          // Without the node's HOME the location falls back to `/`; a later call retries the lookup.
+          context.log.warn(`Home directory on ${machineId}: exit ${result.code} ${Buffer.from(result.stderr).toString().trim()}`);
+          return '';
+        })
+        .catch((error: Error) => {
+          // Without the node's HOME the location falls back to `/`; a later call retries the lookup.
+          context.log.warn(`Home directory on ${machineId}: ${error.message}`);
+          return '';
+        })
+        .then((home) => {
+          // An empty answer is not cached so a transient failure does not stick for this machine.
+          if (!home) homes.delete(machineId);
+          return home;
+        });
       homes.set(machineId, value);
     }
     return value;
@@ -540,6 +583,7 @@ export async function activate(context: MainContext) {
     if (workspace.type === 'codex') return workspace.cwd ? { node, cwd: workspace.cwd, sessionId } : undefined;
     if (!sessionId) return undefined;
     const generation = node.state.generation;
+    // A stale or disconnected session has no readable directory, so the workspace is not located this pass.
     const cwd = await node.pty.cwd(sessionId).catch(() => undefined);
     return cwd === undefined ? undefined : { node, cwd, sessionId, generation };
   }
@@ -615,33 +659,43 @@ export async function activate(context: MainContext) {
     for await (const { workspace, at } of terminals()) {
       if (!locationIsCurrent(workspace, at)) continue;
       const { node, cwd } = at;
+      const env = { GIT_OPTIONAL_LOCKS: '0' };
+      const run = (...args: string[]) => node.subprocess.exec('git', args, { cwd, env });
+      let status;
       try {
-        const env = { GIT_OPTIONAL_LOCKS: '0' };
-        const run = (...args: string[]) => node.subprocess.exec('git', args, { cwd, env });
-        const status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch',
+        status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch',
           `--untracked-files=${checkUntracked ? 'normal' : 'no'}`);
-        if (status.code === 0) {
-          const { git, untracked } = parseGitStatus(status.stdout);
-          if (checkUntracked) {
-            if (untracked) untrackedDirtyAt.set(workspace.id, cwd);
-            else untrackedDirtyAt.delete(workspace.id);
-          }
-          if (untrackedDirtyAt.get(workspace.id) === cwd) git.dirty = true;
-          report('workspace-git', workspace.id, { git });
-        }
-        // When `status` fails, only a directory git cannot work in is no repository; the exit code decides, because the
-        // message git prints is translated.
-        else if ((await run('rev-parse', '--is-inside-work-tree')).code !== 0) {
-          untrackedDirtyAt.delete(workspace.id);
-          report('workspace-git', workspace.id, { git: null });
-        }
       } catch {
-        // Nothing to say: the machine or the directory is gone.
+        // The machine or the directory is gone; nothing to say this pass.
+        continue;
+      }
+      if (status.code === 0) {
+        const { git, untracked } = parseGitStatus(status.stdout);
+        if (checkUntracked) {
+          if (untracked) untrackedDirtyAt.set(workspace.id, cwd);
+          else untrackedDirtyAt.delete(workspace.id);
+        }
+        if (untrackedDirtyAt.get(workspace.id) === cwd) git.dirty = true;
+        report('workspace-git', workspace.id, { git });
+        continue;
+      }
+      // When `status` fails, only a directory git cannot work in is no repository; the exit code decides, because the
+      // message git prints is translated.
+      let inside;
+      try {
+        inside = await run('rev-parse', '--is-inside-work-tree');
+      } catch {
+        // The machine or the directory is gone; nothing to say this pass.
+        continue;
+      }
+      if (inside.code !== 0) {
+        untrackedDirtyAt.delete(workspace.id);
+        report('workspace-git', workspace.id, { git: null });
       }
     }
   });
-  const followTimer = setInterval(() => void follow(), followRefresh);
-  const gitTimer = setInterval(() => void readGit(), gitRefresh);
+  const followTimer = setInterval(() => void follow().catch((error: Error) => context.log.warn(`Follow: ${error.message}`)), followRefresh);
+  const gitTimer = setInterval(() => void readGit().catch((error: Error) => context.log.warn(`Git: ${error.message}`)), gitRefresh);
 
   handlers.push(...registerFilePaths(context, hostOf, cwdOf));
   handlers.push(registerImages(context, hostOf, settings.images.maxCount));
@@ -700,11 +754,18 @@ export async function activate(context: MainContext) {
       workspaces = workspaces.filter((item) => item !== workspace);
       active = previousActive;
       if (workspace.sessionId !== undefined) {
-        await nodeFor(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {});
+        await nodeFor(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {
+          // The failed start may already have closed or lost its shell; rollback still continues.
+        });
       }
-      if (codex) await releaseCodex(workspace.machineId).catch(() => {});
+      if (codex) await releaseCodex(workspace.machineId).catch(() => {
+        // The workspace is already being removed; a failed forward release is retried on the next local connect.
+      });
       save(true);
-      await announce();
+      await announce().catch((announceError: Error) => {
+        // The original failure below is what the caller needs; only log a failed retry announcement.
+        context.log.warn(`Announce: ${announceError.message}`);
+      });
       throw error;
     }
     save();
@@ -722,7 +783,10 @@ export async function activate(context: MainContext) {
       await announce();
     } catch (error) {
       failures.set(workspace.machineId, error instanceof Error ? error.message : String(error));
-      await announce();
+      await announce().catch((announceError: Error) => {
+        // The original failure below is what the caller needs; only log a failed retry announcement.
+        context.log.warn(`Announce: ${announceError.message}`);
+      });
       throw error;
     }
   }));
@@ -731,8 +795,13 @@ export async function activate(context: MainContext) {
     if (!workspace || workspace.type !== 'codex') return [];
     await open(workspace.machineId);
     // The plugin can release its reference before the connection promise resumes.
-    const node = nodeFor(workspace.machineId)!;
-    const entries = await node.fs.readDirectory(await machinePath(workspace.machineId, node, path)).catch(() => []);
+    const node = nodeFor(workspace.machineId);
+    if (!node) return [];
+    const entries = await node.fs.readDirectory(await machinePath(workspace.machineId, node, path)).catch((error: Error) => {
+      // A directory that cannot be listed offers no suggestions; typing still opens the path as typed.
+      context.log.warn(`Codex directories ${path}: ${error.message}`);
+      return [];
+    });
     return entries.filter((entry) => entry.isDirectory).map((entry) => entry.name);
   }));
   handlers.push(context.ui.handle('workspace-select', async ({ id }: { id: string }) => {
@@ -746,7 +815,10 @@ export async function activate(context: MainContext) {
       save();
     } catch (error) {
       failures.set(workspace.machineId, error instanceof Error ? error.message : String(error));
-      await announce();
+      await announce().catch((announceError: Error) => {
+        // The original failure below is what the caller needs; only log a failed retry announcement.
+        context.log.warn(`Announce: ${announceError.message}`);
+      });
       throw error;
     }
     await announce();
@@ -755,12 +827,17 @@ export async function activate(context: MainContext) {
     const workspace = workspaces.find((item) => item.id === id);
     if (!workspace) return;
     if (workspace.type === 'codex' && (workspace.sessionId !== undefined || codexStored[workspace.machineId])) {
-      await open('local').catch(() => {});
+      await open('local').catch((error: Error) => {
+        // Without the local node the stored forward cannot be released now; closing the workspace still proceeds.
+        context.log.warn(`Open local for close: ${error.message}`);
+      });
       if (!workspaces.includes(workspace)) return;
     }
     workspaces = workspaces.filter((item) => item.id !== id);
     if (workspace.sessionId !== undefined) {
-      await nodeFor(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {});
+      await nodeFor(terminalMachineOf(workspace))?.pty.close(workspace.sessionId).catch(() => {
+        // The shell or its connection may already be gone; the workspace itself still closes.
+      });
     }
     agentStates.delete(id);
     forget('workspace-status', id);
@@ -772,7 +849,10 @@ export async function activate(context: MainContext) {
     bursts.delete(id);
     if (active === id) active = undefined;
     save();
-    const releasing = workspace.type === 'codex' ? releaseCodex(workspace.machineId).catch(() => {}) : undefined;
+    const releasing = workspace.type === 'codex' ? releaseCodex(workspace.machineId).catch((error: Error) => {
+      // The workspace is already closed; a failed forward release leaves stored state for the next local connect.
+      context.log.warn(`Release codex ${workspace.machineId}: ${error.message}`);
+    }) : undefined;
     await announce();
     await releasing;
   }));
@@ -783,11 +863,11 @@ export async function activate(context: MainContext) {
     workspace.name = name.trim() || undefined;
     workspace.manual = workspace.name !== undefined;
     // Recompute at once, or the row falls back to its numbered name until the next tick.
-    if (!workspace.manual) void follow();
+    if (!workspace.manual) void follow().catch((error: Error) => context.log.warn(`Follow: ${error.message}`));
     save();
     await announce();
   }));
-  handlers.push(context.ui.handle('workspace-move', ({ id, before }: { id: string; before?: string }) => {
+  handlers.push(context.ui.handle('workspace-move', async ({ id, before }: { id: string; before?: string }) => {
     if (id === before) return;
     const index = workspaces.findIndex((workspace) => workspace.id === id);
     if (index < 0) return;
@@ -795,18 +875,21 @@ export async function activate(context: MainContext) {
     const target = workspaces.findIndex((item) => item.id === before);
     workspaces.splice(target < 0 ? workspaces.length : target, 0, workspace);
     save();
-    void announce();
+    await announce();
   }));
   handlers.push(context.global.subscribe('workspace:query', () => {
     // A tab that opens later asks for what it missed: this answer goes out even when nothing moved since.
-    void announce(true);
+    void announce(true).catch((error: Error) => context.log.warn(`Announce: ${error.message}`));
   }));
   handlers.push(context.ui.handle('address', ({ machineId }: { machineId: string }) => {
     const node = nodeFor(machineId);
     if (!node) throw new Error('Machine is not connected');
     return `ws://localhost:${node.port}`;
   }));
-  if (Object.keys(codexStored).some((id) => !hasCodexWorkspace(id))) void open('local').catch(() => {});
+  if (Object.keys(codexStored).some((id) => !hasCodexWorkspace(id))) void open('local').catch((error: Error) => {
+    // Stored forwards are retried the next time the plugin opens; a failed local connect needs no notice here.
+    context.log.warn(`Open local: ${error.message}`);
+  });
   return async () => {
     clearInterval(followTimer);
     clearInterval(gitTimer);

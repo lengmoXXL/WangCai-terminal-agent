@@ -30,6 +30,7 @@ test('a workspace terminal attaches again when the socket to the node drops', { 
   await page.evaluate(async () => {
     const socket = window.__sockets.at(-1);
     socket.close();
+    // The socket is being dropped on purpose; its close rejection carries no result.
     await socket.closed.catch(() => {});
   });
   await page.keyboard.press('Control+c');

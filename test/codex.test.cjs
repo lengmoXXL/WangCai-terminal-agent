@@ -315,7 +315,7 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
     assert.equal((await inspect.pty.list()).find((session) => session.id === forward.forwardId)?.pid, Number(pid));
     assert.equal(target, remoteSocket);
 
-    plugin.stop();
+    await plugin.stop();
     assert.equal(await probe(), reply);
     plugin = await start();
     await plugin.request('workspace-select', first);
@@ -326,7 +326,7 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
     assert.equal(await probe(), reply);
 
     const secondSession = saved().workspaces[0].sessionId;
-    plugin.stop();
+    await plugin.stop();
     remoteSocket = '/tmp/remote-codex-new.sock';
     plugin = await start();
     await plugin.request('workspace-select', second);
@@ -336,7 +336,7 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
     assert.equal((await probe()).split(' ')[1], remoteSocket);
     assert.equal(saved().workspaces[0].sessionId, secondSession);
 
-    plugin.stop();
+    await plugin.stop();
     plugin = await start();
     await plugin.request('workspace-close', second);
     assert.deepEqual(await inspect.pty.list(), []);
@@ -345,7 +345,7 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
 
     await create('/workspace/removed');
     const unused = saved().codexServers.fixture;
-    plugin.stop();
+    await plugin.stop();
     let firstAttempt = true;
     plugin = await start([], () => {
       if (!firstAttempt) return connectLocal();
@@ -357,7 +357,7 @@ test('the local node keeps the shared Codex forward across desktop exits', { tim
     assert.ok(!(await inspect.pty.list()).some((session) => session.id === unused.forwardId));
     assert.deepEqual(saved().workspaces.map((workspace) => workspace.id), [local.id]);
   } finally {
-    plugin.stop();
+    await plugin.stop();
     inspect.disconnect();
   }
 }));

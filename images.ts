@@ -24,7 +24,9 @@ export function registerImages(context: MainContext, hostOf: (sessionId: string)
     const data = match[2];
     if (Buffer.from(data, 'base64').length > maxImageBytes) throw new Error(imageTooLarge);
     const { node, machine } = host;
-    const result = (pending.get(machine.id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const result = (pending.get(machine.id) ?? Promise.resolve()).catch(() => {
+      // The prior image already reported its failure to its caller; this queued one still runs.
+    }).then(async () => {
       const exec = async (script: string, ...args: string[]) => {
         const result = await node.subprocess.exec('/bin/sh', ['-c', script, 'wangcai-image', ...args], { cwd: '/' });
         if (result.code !== 0) throw new Error(Buffer.from(result.stderr).toString().trim() || 'Failed to cache clipboard image');
@@ -59,7 +61,9 @@ printf %s "$directory"`);
         }
         return path;
       } catch (error) {
-        await exec('rm -f -- "$1" "$2"', temporary, path).catch(() => {});
+        await exec('rm -f -- "$1" "$2"', temporary, path).catch(() => {
+          // Cleanup is best-effort; the original failure below is what the caller needs.
+        });
         throw error;
       }
     });

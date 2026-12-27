@@ -82,6 +82,7 @@ test('a detached workspace keeps no terminal pane or connection in the main wind
     await until(async () => (await page.locator('.terminal-pane').count()) === 1);
     assert.equal(await page.locator('.terminal-pane.active').count(), 1, 'the main window falls back to the remaining workspace');
   } finally {
+    // Teardown may race a window that already closed during the case.
     await close().catch(() => {});
   }
 }));
@@ -111,6 +112,7 @@ test('reloading the main window leaves a detached workspace unmounted and unconn
     await run(detached, "printf 'STILL_%s\\n' alive");
     await until(async () => (await rows(detached)).some((row) => row.includes('STILL_alive')));
   } finally {
+    // Teardown may race a window that already closed during the case.
     await close().catch(() => {});
   }
 }));
@@ -143,6 +145,7 @@ test('detaching a WebGL terminal releases its context in the main window', { tim
     await until(() => context.evaluate((gl) => gl.isContextLost()));
     assert.equal(await page.locator('.xterm').count(), 0);
   } finally {
+    // Teardown may race a window that already closed during the case.
     await close().catch(() => {});
   }
 }));
@@ -197,6 +200,7 @@ test('a torn-off workspace clears its finish when its window is focused and keep
     assert.equal(await titleState(), 'idle', 'the detached title keeps the focused status');
     assert.deepEqual(errors, []);
   } finally {
+    // Teardown may race a window that already closed during the case.
     await close().catch(() => {});
   }
 }));

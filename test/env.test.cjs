@@ -17,7 +17,13 @@ test('a node started again carries what init.ts asks for, and its terminals have
     };
   `);
   const serverPath = join(home, '.local/share/wangcai/server.json');
-  const nodePid = () => { try { return JSON.parse(readFileSync(serverPath, 'utf8')).pid; } catch { return undefined; } };
+  const nodePid = () => {
+    try { return JSON.parse(readFileSync(serverPath, 'utf8')).pid; }
+    catch {
+      // No server file yet or malformed content means no running node.
+      return undefined;
+    }
+  };
   // The line this case types, and the text that answers it, which carries the value the shell was started with.
   const command = 'printf \'ASKED_%s_%s\\n\' "$WANGCAI_TEST_ENV" "$WANGCAI_TEST_PATH"';
   const answer = (value) => `ASKED_${value}_${home}/asked`;

@@ -46,7 +46,10 @@ export function registerFilePaths(context: MainContext, hostOf: (sessionId: stri
         const parent = posix.dirname(item.path);
         let entries = listings.get(parent);
         if (!entries) {
-          entries = host.node.fs.readDirectory(parent).catch(() => []);
+          entries = host.node.fs.readDirectory(parent).catch(() => {
+            // An unreadable parent offers no prefix match; this negative answer expires with the other cached results.
+            return [];
+          });
           listings.set(parent, entries);
         }
         const base = posix.basename(item.path);

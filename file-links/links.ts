@@ -25,9 +25,13 @@ function readTail(text: string): FileLocation {
  * address is read as a path of its own, which leaves nothing to tell apart, so it is covered whole.
  */
 export function fileLocation(text: string): Reading | undefined {
-  if (text.startsWith('file://')) {
+  if (/^file:\/\//i.test(text)) {
     // A URL escapes the spaces a plain path cannot hold, so it is read as a path of its own.
-    try { return { ...readTail(decodeURIComponent(new URL(text).pathname)), covered: text.length }; } catch { return; }
+    try { return { ...readTail(decodeURIComponent(new URL(text).pathname)), covered: text.length }; }
+    catch {
+      // A malformed file URL names no path to open.
+      return;
+    }
   }
   if (address.test(text)) return;
   // `foo.ts,` names `foo.ts`: what a run of punctuation alone would leave is kept, so `..` stays a path.
@@ -154,7 +158,10 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
     if (missing.length) {
       const batch = targets.resolve(missing)
         .then(found => { for (const path of missing) probed.set(path, found[path]); })
-        .catch(() => { for (const path of missing) probed.set(path, undefined); })
+        .catch(() => {
+          // A machine that cannot answer leaves these paths unresolved until the cache expires.
+          for (const path of missing) probed.set(path, undefined);
+        })
         .finally(() => { for (const path of missing) probing.delete(path); });
       for (const path of missing) probing.set(path, batch);
     }
@@ -261,6 +268,10 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
         // Read the rows again in case xterm reflowed them while the look was out.
         if (sameRows(rows, y)) emit(candidates, callback);
         else callback([]);
+      }).catch((error: unknown) => {
+        // A failed lookup leaves this row without links; the next hover asks again.
+        console.warn('File link search:', error);
+        callback([]);
       });
     },
   });

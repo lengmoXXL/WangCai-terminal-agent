@@ -126,7 +126,9 @@ function TerminalPane({ context, session, active, connected, generation, profile
     const disconnect = () => {
       if (!connection) return;
       // Closing the socket directly with writes in flight can crash Electron during snapshot replay.
-      if (connection.writer) void connection.writer.close().catch(() => {});
+      if (connection.writer) void connection.writer.close().catch(() => {
+        // The socket is being dropped either way; a failed close only loses its graceful shutdown.
+      });
       else connection.socket.close();
       connection = undefined;
     };
@@ -190,7 +192,9 @@ function TerminalPane({ context, session, active, connected, generation, profile
             const now = Date.now();
             if (now - lastReport >= outputReportDelay) {
               lastReport = now;
-              void api.activity(session.id).catch(() => {});
+              void api.activity(session.id).catch(() => {
+                // Output already reached the terminal; a lost activity report only delays the working indicator.
+              });
             }
             const bytes = new Uint8Array(data);
             const length = new DataView(data).getUint32(0);
@@ -356,7 +360,10 @@ function CodexPrompt({ context, workspace }: { context: UiContext; workspace: Wo
     const timer = setTimeout(() => {
       api.codexDirectories(workspace.id, parent)
         .then((names) => { if (alive) setHeld({ parent, names }); })
-        .catch(() => { if (alive) setHeld(undefined); });
+        .catch(() => {
+          // A failed directory listing clears suggestions for this prefix; typing on asks again.
+          if (alive) setHeld(undefined);
+        });
     }, 150);
     return () => { alive = false; clearTimeout(timer); };
   }, [parent, workspace.id]);
