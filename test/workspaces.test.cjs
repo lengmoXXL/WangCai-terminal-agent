@@ -142,6 +142,23 @@ test('workspaces can be dragged into a new order', { timeout: 180000 }, () => wi
   await settled(page, ['beta', 'gamma', 'alpha']);
 }));
 
+test('workspace-create after places the new workspace right after the named one', { timeout: 180000 }, () => withWindow('wangcai-workspace-after', lists, async ({ page, errors }) => {
+  await createWorkspace(page);
+  await createWorkspace(page);
+  await tabs(page).nth(1).waitFor();
+  const [first, second] = await openWorkspaces(page);
+  const created = await page.evaluate((after) => window.wangcai.call('request', 'terminal-agent', 'workspace-create', { key: 'local', after }), first.id);
+  await until(async () => (await openWorkspaces(page)).length === 3);
+  const order = (await openWorkspaces(page)).map((workspace) => workspace.id);
+  assert.deepEqual(order, [first.id, created.id, second.id]);
+  await tabs(page).nth(2).waitFor();
+  await until(async () => {
+    const ids = await tabs(page).evaluateAll((nodes) => nodes.map((node) => node.dataset.workspace));
+    return JSON.stringify(ids) === JSON.stringify([first.id, created.id, second.id]);
+  });
+  assert.deepEqual(errors, []);
+}));
+
 test('a workspace whose terminal is gone opens again where it was', { timeout: 180000 }, () => withWindow('wangcai-workspace-cwd', lists, async ({ home, page }) => {
   const directory = join(home, 'alpha');
   mkdirSync(directory);

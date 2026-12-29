@@ -724,7 +724,7 @@ export async function activate(context: MainContext) {
     ...machines.map((machine) => menuEntry(machine)),
     ...(settings.codex.enabled ? machines.map((machine) => menuEntry(machine, true)) : []),
   ]));
-  handlers.push(context.ui.handle('workspace-create', async ({ key, cwd, type }: { key: string; cwd?: string; type?: string }) => {
+  handlers.push(context.ui.handle('workspace-create', async ({ key, cwd, type, after }: { key: string; cwd?: string; type?: string; after?: string }) => {
     // Menu entries carry the type in the key; a programmatic caller passes it beside a plain machine key.
     const codex = type === 'codex' || key.startsWith('codex:');
     const machineId = key.startsWith('codex:') ? key.slice('codex:'.length) : key;
@@ -745,7 +745,9 @@ export async function activate(context: MainContext) {
       ? { id: randomUUID(), machineId: machine.id, type: 'codex', name: `codex + ${machine.name}`, ...(path ? { cwd: path } : {}) }
       : { id: randomUUID(), machineId: machine.id, cwd };
     const previousActive = active;
-    workspaces.push(workspace);
+    const afterIndex = typeof after === 'string' ? workspaces.findIndex((item) => item.id === after) : -1;
+    if (afterIndex < 0) workspaces.push(workspace);
+    else workspaces.splice(afterIndex + 1, 0, workspace);
     active = workspace.id;
     try {
       if (!codex) await ensure(workspace);
