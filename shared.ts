@@ -2,7 +2,7 @@ import type { FileClick, MachineState as ConnectionState, Profile, WorkspaceStat
 export type { Machine, Session } from '@lengmoxxl/sdk';
 /** What a workspace's agent is doing, including a blocked run waiting for the user and a failed run. */
 export type AgentStatus = WorkspaceStatus | 'blocked' | 'error';
-/** What a terminal program may report through OSC 7501; clear hands the workspace back to output sensing. */
+/** What a terminal program may report through OSC 7501; clear resets the workspace to idle. */
 export type ReportedStatus = AgentStatus | 'clear';
 
 // The config this plugin accepts: main.ts declares a schema for the same fields.
@@ -24,7 +24,6 @@ export interface WangcaiAPI {
   click(sessionId: string, location: Pick<FileClick, 'path' | 'line' | 'column'>): Promise<void>;
   config(): Promise<Config>;
   states(): Promise<MachineState[]>;
-  activity(sessionId: string): Promise<void>;
   report(sessionId: string, status: ReportedStatus): Promise<void>;
   selectWorkspace(id: string): Promise<void>;
   address(machineId: string): Promise<string>;

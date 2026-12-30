@@ -47,7 +47,6 @@ const xtermTheme = (given: Theme, focused: boolean) => ({
 
 declare global { interface Window { wangcai: PluginBridge } }
 
-const outputReportDelay = 250;
 // A window torn off for one workspace draws only that workspace, whatever the shared provider reports in front.
 const pinned = new URLSearchParams(location.search).get('detached') || undefined;
 
@@ -180,7 +179,6 @@ function TerminalPane({ context, session, active, connected, generation, profile
     report.current = () => fitGrid(true);
     if (connected) {
       let attempt = 0;
-      let lastReport = 0;
       // The app hands out another port when it reconnects, so every attempt asks for the address again.
       const connect = async () => {
         let reason = '终端连接已断开';
@@ -205,14 +203,6 @@ function TerminalPane({ context, session, active, connected, generation, profile
               const reply = JSON.parse(data);
               if (reply.error) context.notify.error(reply.error);
               continue;
-            }
-            // A hidden workspace still reports activity while its shell is producing output.
-            const now = Date.now();
-            if (now - lastReport >= outputReportDelay) {
-              lastReport = now;
-              void api.activity(session.id).catch(() => {
-                // Output already reached the terminal; a lost activity report only delays the working indicator.
-              });
             }
             const bytes = new Uint8Array(data);
             const length = new DataView(data).getUint32(0);
@@ -590,7 +580,6 @@ export function mount(container: HTMLElement, context: UiContext) {
     click: (sessionId, location) => context.ui.request('click', { sessionId, location }),
     config: () => context.ui.request('config'),
     states: () => context.ui.request('states'),
-    activity: (sessionId) => context.ui.request('activity', { sessionId }),
     report: (sessionId, status) => context.ui.request('report', { sessionId, status }),
     selectWorkspace: (id) => context.ui.request('workspace-select', { id }),
     address: (machineId) => context.ui.request('address', { machineId }),

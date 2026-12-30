@@ -150,8 +150,7 @@ test('detaching a WebGL terminal releases its context in the main window', { tim
   }
 }));
 
-// Writes long enough to turn the row working, then goes quiet long enough to finish.
-const lastingBurst = 'for i in 1 2 3 4 5 6 7; do echo TICK; sleep 0.3; done';
+const osc = (pairs) => `printf '\\033]7501;${pairs}\\007'`;
 
 test('a torn-off workspace clears its finish when its window is focused and keeps both status views in sync', { timeout: 180000 }, () => withHome('wangcai-detach-status', lists, async ({ open }) => {
   const { desktop, page, close } = await open();
@@ -176,8 +175,9 @@ test('a torn-off workspace clears its finish when its window is focused and keep
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await until(async () => (await page.evaluate(async () => (await window.wangcai.call('request', 'terminal-agent', 'config')).active)) === second.id);
 
-    await run(detached, lastingBurst);
+    await run(detached, osc('state=working:app=codex'));
     await until(async () => (await titleState()) === 'working');
+    await run(detached, osc('state=done:app=codex'));
     await until(async () => (await titleState()) === 'finished');
     await until(async () => (await rowState()) === 'finished');
 
@@ -186,16 +186,12 @@ test('a torn-off workspace clears its finish when its window is focused and keep
     await until(async () => (await titleState()) === 'idle');
     await until(async () => (await rowState()) === 'idle');
 
-    // Work while the window is focused is watched there, so its quiet raises no finish.
-    await run(detached, lastingBurst);
+    // A finish while the window is focused is already watched, so neither view draws it.
+    await run(detached, osc('state=working:app=codex'));
     await until(async () => (await titleState()) === 'working');
-    let finished = false;
-    const quietBy = Date.now() + 5500;
-    while (Date.now() < quietBy) {
-      if ((await titleState()) === 'finished') { finished = true; break; }
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    assert.equal(finished, false, 'a focused detached workspace raises no finish');
+    await run(detached, osc('state=done:app=codex'));
+    await until(async () => (await titleState()) === 'idle');
+    await page.waitForTimeout(300);
     assert.equal(await rowState(), 'idle', 'the workspace sidebar keeps the focused status');
     assert.equal(await titleState(), 'idle', 'the detached title keeps the focused status');
     assert.deepEqual(errors, []);
