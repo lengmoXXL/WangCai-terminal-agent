@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readdirSync } = require('node:fs');
 const { join } = require('node:path');
 const { until } = require('@lengmoxxl/wangcai-testkit');
-const { withWindow, ACTIVE_TERMINAL, createWorkspace, lists, run, tabs } = require('./terminal-agent-ui.cjs');
+const { withWindow, ACTIVE_TERMINAL, createWorkspace, lists, run, screen, tabs } = require('./terminal-agent-ui.cjs');
 
 // Core paints what this plugin reports on the workspace's row, so the state is the row's own attribute.
 const row = (page, at) => tabs(page).nth(at);
@@ -83,4 +83,55 @@ test('a workspace leaves the agent settings and the old report directory alone',
   assert.deepEqual(readdirSync(join(home, '.pi/agent/extensions')), [], 'nothing is installed for pi');
   assert.deepEqual(readdirSync(join(home, '.codex')), [], 'nothing is installed for codex');
   assert.equal(existsSync(join(home, '.local/share/wangcai/agent-state')), false, 'no report directory is made');
+}));
+
+const osc = (pairs) => `printf '\\033]7501;${pairs}\\007'`;
+
+test('a terminal program reports working, blocked and done through OSC 7501', { timeout: 180000 }, () => withWindow('wangcai-osc7501', lists, async ({ page }) => {
+  await createWorkspace(page);
+  await run(page, osc('state=working:app=codex'));
+  await inState(page, 'working').waitFor();
+  // A program's report owns the row: output fallback must not turn it into a finish after the quiet.
+  await page.waitForTimeout(quiet + 300);
+  assert.equal(await stateOf(page, 0), 'working', 'the reported working state outlasts the output quiet');
+  await run(page, osc('state=error:app=codex'));
+  await inState(page, 'error').waitFor();
+  assert.match(await row(page, 0).getAttribute('aria-label'), /出错/, 'the row names the error state');
+  assert.equal((await row(page, 0).locator('.state').textContent())?.trim(), '✗', 'the error state draws its mark');
+  await run(page, osc('state=blocked:kind=permission:app=codex'));
+  await inState(page, 'blocked').waitFor();
+  assert.match(await row(page, 0).getAttribute('aria-label'), /等待确认/, 'the row names the blocked state');
+  assert.equal((await row(page, 0).locator('.state').textContent())?.trim(), '!', 'the blocked state draws its mark');
+  // An unknown state is ignored and leaves the last reported state alone.
+  await run(page, osc('state=working:app=codex'));
+  await inState(page, 'working').waitFor();
+  await run(page, osc('state=mystery:app=codex'));
+  await page.waitForTimeout(300);
+  assert.equal(await stateOf(page, 0), 'working');
+  // A finish behind the front row is drawn as finished.
+  await createWorkspace(page);
+  await row(page, 0).click();
+  await firstPaneInFront(page);
+  await run(page, `sleep 1 && ${osc('state=done:app=codex')} &`);
+  await row(page, 1).click();
+  await inState(page, 'finished').waitFor();
+}));
+
+test('the terminal answers the OSC 7501 probe and clear returns a row to output sensing', { timeout: 180000 }, () => withWindow('wangcai-osc7501-probe', lists, async ({ page }) => {
+  await createWorkspace(page);
+  const reply = '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\';
+  // The reply goes to the program's input, so the line discipline must hand bytes over before a newline.
+  await run(page, `stty -icanon -echo min 1 time 0; printf '\\033]7501;?\\007'; head -c ${Buffer.byteLength(reply)} | od -An -tx1; stty icanon echo`);
+  await until(async () => (await screen(page)).replace(/\s+/g, ' ').includes('1b 5d 37 35 30 31 3b 3f'));
+  await run(page, osc('state=working:app=codex'));
+  await inState(page, 'working').waitFor();
+  await page.waitForTimeout(quiet + 300);
+  assert.equal(await stateOf(page, 0), 'working');
+  await run(page, osc('state=clear'));
+  await inState(page, 'idle').waitFor();
+  // With the report cleared, the terminal's output burst owns the row again.
+  await run(page, 'while :; do echo TICK; sleep 0.1; done');
+  await inState(page, 'working').waitFor();
+  await page.keyboard.press('Control+C');
+  await inState(page, 'idle').waitFor();
 }));

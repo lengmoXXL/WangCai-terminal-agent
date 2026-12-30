@@ -12,8 +12,9 @@ import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
 import { terminalOutput } from './output';
 import { drawScrollbar } from './scrollbar';
+import { parseProgramStatus, programStatusReply } from './status';
 import { imageTooLarge, maxImageBytes, terminalMachineOf } from './shared';
-import type { Config, MachineState, Session, Settings, WangcaiAPI, Workspace } from './shared';
+import type { Config, MachineState, ReportedStatus, Session, Settings, WangcaiAPI, Workspace } from './shared';
 import '@xterm/xterm/css/xterm.css';
 import './style.css';
 
@@ -99,6 +100,23 @@ function TerminalPane({ context, session, active, connected, generation, profile
     // What the terminal prints as a web address is a link the app opens in a browser, on the click that holds
     // Command: on its own the click stays a click in the terminal.
     term.loadAddon(new WebLinksAddon((event, uri) => { if (event.metaKey) openAddress(uri); }));
+    let lastProgramStatus: ReportedStatus | undefined;
+    const programStatus = term.parser.registerOscHandler(7501, (data) => {
+      const status = parseProgramStatus(data);
+      if (status === 'probe') {
+        // A program asks before reporting: answer on its input, the way the terminal answers device attributes.
+        term.input(programStatusReply, false);
+        return true;
+      }
+      if (status && status !== lastProgramStatus) {
+        lastProgramStatus = status;
+        void api.report(session.id, status).catch(() => {
+          // A lost one-way report leaves the last state until a repeated or newer OSC report replaces it.
+          if (lastProgramStatus === status) lastProgramStatus = undefined;
+        });
+      }
+      return true;
+    });
     term.open(surface);
     let focused = false;
     let currentTheme = theme;
@@ -316,7 +334,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       textarea.removeEventListener('focus', onFocus);
       textarea.removeEventListener('blur', onBlur);
       input.dispose(); observer.disconnect(); shown.disconnect(); offTheme();
-      scrollbar.dispose(); command.dispose(); links.dispose();
+      scrollbar.dispose(); command.dispose(); links.dispose(); programStatus.dispose();
       disposeWithWebgl(() => term.dispose());
       terminal.current = null;
       report.current = null;
@@ -573,6 +591,7 @@ export function mount(container: HTMLElement, context: UiContext) {
     config: () => context.ui.request('config'),
     states: () => context.ui.request('states'),
     activity: (sessionId) => context.ui.request('activity', { sessionId }),
+    report: (sessionId, status) => context.ui.request('report', { sessionId, status }),
     selectWorkspace: (id) => context.ui.request('workspace-select', { id }),
     address: (machineId) => context.ui.request('address', { machineId }),
     codexOpen: (id, cwd) => context.ui.request('codex-open', { id, cwd }),

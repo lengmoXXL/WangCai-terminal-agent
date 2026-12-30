@@ -1,0 +1,26 @@
+import type { ReportedStatus } from './shared';
+
+// What each OSC 7501 state says about the workspace.
+const states = new Map<string, ReportedStatus>([
+  ['idle', 'idle'],
+  ['working', 'working'],
+  ['blocked', 'blocked'],
+  ['done', 'finished'],
+  ['error', 'error'],
+  ['clear', 'clear'],
+]);
+
+/** The reply to the feature-detection probe, written back into the terminal as input. */
+export const programStatusReply = '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\';
+
+/** Reads the payload after OSC 7501;. Returns 'probe' for the query, undefined for a report it cannot use. */
+export function parseProgramStatus(data: string): ReportedStatus | 'probe' | undefined {
+  if (data === '?') return 'probe';
+  let state: string | undefined;
+  for (const pair of data.split(':')) {
+    const at = pair.indexOf('=');
+    if (at < 0) continue;
+    if (pair.slice(0, at) === 'state') state = pair.slice(at + 1);
+  }
+  return state === undefined ? undefined : states.get(state);
+}

@@ -7,7 +7,7 @@ import type { MainContext } from '@lengmoxxl/sdk/channel';
 import { registerFilePaths } from './file-links/paths';
 import { registerImages } from './images';
 import { terminalMachineOf } from './shared';
-import type { CodexSettings, Machine, MachineState, Session, Workspace } from './shared';
+import type { AgentStatus, CodexSettings, Machine, MachineState, ReportedStatus, Session, Workspace } from './shared';
 
 export const keys = { '<leader>a': { global: true, insert: true, desc: '切到工作区终端', event: 'core:show-view', data: { plugin: 'terminal-agent' } } };
 
@@ -96,8 +96,10 @@ export async function activate(context: MainContext) {
   const states = new Map<string, MachineState>();
   const failures = new Map<string, string>();
   const handlers: (() => void)[] = [];
-  // What each workspace's terminal last showed. A workspace with no entry has said nothing yet.
-  const agentStates = new Map<string, WorkspaceStatus>();
+  // What each workspace's agent last reported. A workspace with no entry has said nothing yet.
+  const agentStates = new Map<string, AgentStatus>();
+  // Workspaces whose agent reports through OSC 7501; output sensing is only a fallback behind them.
+  const protocolDriven = new Set<string>();
   // What the sidebar was told about each workspace, by topic: a value goes out only when it changes, and a value that
   // cannot be worked out is not sent at all — the row keeps what it last said until it is told again.
   const reported = new Map<string, string>();
@@ -128,9 +130,9 @@ export async function activate(context: MainContext) {
   function reportStatus(id: string) {
     report('workspace-status', id, { status: drawnStatus(id) });
   }
-  function setStatus(id: string, status: WorkspaceStatus) {
-    // New work drops the remembered look, so a quiet after leaving the workspace can raise its check again.
-    if (status === 'working') acknowledged.delete(id);
+  function setStatus(id: string, status: AgentStatus) {
+    // Anything but a finish drops the remembered look, so the next finish can raise its check again.
+    if (status !== 'finished') acknowledged.delete(id);
     agentStates.set(id, status);
     reportStatus(id);
   }
@@ -140,9 +142,14 @@ export async function activate(context: MainContext) {
   const sustainedDelay = 1000;
   const bursts = new Map<string, { start: number; last: number }>();
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function clearFallback(id: string) {
+    clearTimeout(quietTimers.get(id));
+    quietTimers.delete(id);
+    bursts.delete(id);
+  }
   function sawOutput(sessionId: string) {
     const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
-    if (!workspace) return;
+    if (!workspace || protocolDriven.has(workspace.id)) return;
     const now = Date.now();
     const burst = bursts.get(workspace.id);
     const continued = burst !== undefined && now - burst.last <= sustainedDelay;
@@ -454,6 +461,9 @@ export async function activate(context: MainContext) {
       return;
     }
     workspace.sessionId = created.id;
+    protocolDriven.delete(workspace.id);
+    clearFallback(workspace.id);
+    if (agentStates.has(workspace.id)) setStatus(workspace.id, 'idle');
     return created.id;
   }
 
@@ -469,7 +479,7 @@ export async function activate(context: MainContext) {
         label: nameOf(workspace),
         machine: machines.find((machine) => machine.id === workspace.machineId)!.name,
         running: session?.exit_code === null,
-        status: drawnStatus(workspace.id),
+        status: drawnStatus(workspace.id) as WorkspaceStatus,
       };
     });
   }
@@ -703,6 +713,20 @@ export async function activate(context: MainContext) {
   handlers.push(context.ui.handle('workspaces', rows));
   handlers.push(context.ui.handle('states', () => [...states.values()]));
   handlers.push(context.ui.handle('activity', ({ sessionId }: { sessionId: string }) => sawOutput(sessionId)));
+  handlers.push(context.ui.handle('report', ({ sessionId, status }: { sessionId: string; status: ReportedStatus }) => {
+    const workspace = workspaces.find((item) => item.sessionId === sessionId);
+    if (!workspace) return;
+    if (status === 'clear') {
+      protocolDriven.delete(workspace.id);
+      clearFallback(workspace.id);
+      setStatus(workspace.id, 'idle');
+      return;
+    }
+    if (status !== 'idle' && status !== 'working' && status !== 'blocked' && status !== 'error' && status !== 'finished') return;
+    protocolDriven.add(workspace.id);
+    clearFallback(workspace.id);
+    setStatus(workspace.id, status);
+  }));
   handlers.push(context.ui.handle('cwd', async ({ workspaceId }: { workspaceId: string }) => {
     const workspace = workspaces.find((item) => item.id === workspaceId);
     if (!workspace) throw new Error('Unknown workspace');
@@ -842,13 +866,12 @@ export async function activate(context: MainContext) {
       });
     }
     agentStates.delete(id);
+    protocolDriven.delete(id);
     forget('workspace-status', id);
     forget('workspace-git', id);
     untrackedDirtyAt.delete(id);
     acknowledged.delete(id);
-    clearTimeout(quietTimers.get(id));
-    quietTimers.delete(id);
-    bursts.delete(id);
+    clearFallback(id);
     if (active === id) active = undefined;
     save();
     const releasing = workspace.type === 'codex' ? releaseCodex(workspace.machineId).catch((error: Error) => {
@@ -898,6 +921,7 @@ export async function activate(context: MainContext) {
     untrackedDirtyAt.clear();
     for (const timer of quietTimers.values()) clearTimeout(timer);
     quietTimers.clear();
+    protocolDriven.clear();
     for (const remove of handlers) remove();
     lifetime.abort();
     for (const { unsubscribe } of connections.values()) unsubscribe?.();
