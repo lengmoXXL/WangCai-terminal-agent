@@ -20,7 +20,10 @@ export function parseProgramStatus(data: string): ReportedStatus | 'probe' | und
   for (const pair of data.split(':')) {
     const at = pair.indexOf('=');
     if (at < 0) continue;
-    if (pair.slice(0, at) === 'state') state = pair.slice(at + 1);
+    const key = pair.slice(0, at);
+    // Child records carry an id and describe one tab, not the program's root status.
+    if (key === 'id') return undefined;
+    if (key === 'state') state = pair.slice(at + 1);
   }
   return state === undefined ? undefined : states.get(state);
 }

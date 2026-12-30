@@ -108,13 +108,15 @@ test('a terminal program reports working, blocked and done through OSC 7501', { 
   await run(page, osc('state=mystery:app=codex'));
   await page.waitForTimeout(300);
   assert.equal(await stateOf(page, 0), 'working');
-  // A finish behind the front row is drawn as finished.
+  // A finish behind the front row is drawn as finished and survives child clear and root idle.
   await createWorkspace(page);
   await row(page, 0).click();
   await firstPaneInFront(page);
-  await run(page, `sleep 1 && ${osc('state=done:app=codex')} &`);
+  await run(page, `sleep 1 && ${osc('state=done:app=codex')} && sleep 0.3 && ${osc('state=clear:id=ses_child')} && ${osc('state=idle:app=opencode')} &`);
   await row(page, 1).click();
   await inState(page, 'finished').waitFor();
+  await page.waitForTimeout(600);
+  assert.equal(await stateOf(page, 0), 'finished', 'child clear and trailing idle keep the finish');
 }));
 
 test('the terminal answers the OSC 7501 probe and clear returns a row to output sensing', { timeout: 180000 }, () => withWindow('wangcai-osc7501-probe', lists, async ({ page }) => {

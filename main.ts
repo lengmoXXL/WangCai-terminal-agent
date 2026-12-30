@@ -725,6 +725,8 @@ export async function activate(context: MainContext) {
     if (status !== 'idle' && status !== 'working' && status !== 'blocked' && status !== 'error' && status !== 'finished') return;
     protocolDriven.add(workspace.id);
     clearFallback(workspace.id);
+    // OpenCode follows its done report with idle; keep the finish until new work, clear, or viewing the row.
+    if (status === 'idle' && agentStates.get(workspace.id) === 'finished') return;
     setStatus(workspace.id, status);
   }));
   handlers.push(context.ui.handle('cwd', async ({ workspaceId }: { workspaceId: string }) => {
