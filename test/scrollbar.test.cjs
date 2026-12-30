@@ -24,7 +24,7 @@ test('the scrollbar stays out of the way until the terminal scrolls', { timeout:
   // A full-screen program leaving changes the buffer, which xterm reports as a scroll: nothing shows for that. Typing
   // into a terminal scrolled up brings it back to the bottom, which is a scroll the bar does show, so the program is
   // held on the alternate screen until that one has rested.
-  await run(page, "printf '\\033[?1049h'; sleep 2; printf '\\033[?1049l'");
+  await run(page, "printf '\\033[?1049h'; sleep 7; printf '\\033[?1049l'");
   await until(async () => (await opacity()) === 0);
   await until(async () => (await screen(page)).includes('300'));
   await page.waitForTimeout(300);

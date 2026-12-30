@@ -3,7 +3,7 @@ import type { Terminal } from '@xterm/xterm';
 /** The least a thumb is drawn, so a shallow scrollback does not shrink it to nothing. */
 const leastThumb = 20;
 /** How long the scrollbar stays up once the terminal stops scrolling. */
-const restDelay = 1000;
+const restDelay = 5000;
 
 /**
  * Draws the terminal's scrollbar over its grid, and shows it only while the terminal scrolls. xterm's own takes a strip
