@@ -4,6 +4,8 @@ export type { Machine, Session } from '@lengmoxxl/sdk';
 export type AgentStatus = WorkspaceStatus | 'blocked' | 'error';
 /** What a terminal program may report through OSC 7501; clear resets the workspace to idle. */
 export type ReportedStatus = AgentStatus | 'clear';
+/** Which terminal protocol reported a status; OSC 7501 outranks shell integration's OSC 133. */
+export type ReportSource = 'osc7501' | 'osc133';
 
 // The config this plugin accepts: main.ts declares a schema for the same fields.
 export type Font = { family: string; size: number; lineHeight: number };
@@ -24,7 +26,7 @@ export interface WangcaiAPI {
   click(sessionId: string, location: Pick<FileClick, 'path' | 'line' | 'column'>): Promise<void>;
   config(): Promise<Config>;
   states(): Promise<MachineState[]>;
-  report(sessionId: string, status: ReportedStatus): Promise<void>;
+  report(sessionId: string, status: ReportedStatus, source: ReportSource): Promise<void>;
   selectWorkspace(id: string): Promise<void>;
   address(machineId: string): Promise<string>;
   codexOpen(id: string, cwd: string): Promise<void>;

@@ -12,9 +12,9 @@ import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
 import { terminalOutput } from './output';
 import { drawScrollbar } from './scrollbar';
-import { parseProgramStatus, programStatusReply } from './status';
+import { parseProgramStatus, parseShellStatus, programStatusReply } from './status';
 import { imageTooLarge, maxImageBytes, terminalMachineOf } from './shared';
-import type { Config, MachineState, ReportedStatus, Session, Settings, WangcaiAPI, Workspace } from './shared';
+import type { Config, MachineState, ReportSource, ReportedStatus, Session, Settings, WangcaiAPI, Workspace } from './shared';
 import '@xterm/xterm/css/xterm.css';
 import './style.css';
 
@@ -99,7 +99,20 @@ function TerminalPane({ context, session, active, connected, generation, profile
     // What the terminal prints as a web address is a link the app opens in a browser, on the click that holds
     // Command: on its own the click stays a click in the terminal.
     term.loadAddon(new WebLinksAddon((event, uri) => { if (event.metaKey) openAddress(uri); }));
-    let lastProgramStatus: ReportedStatus | undefined;
+    const lastStatus: Partial<Record<ReportSource, ReportedStatus>> = {};
+    const reportStatus = (source: ReportSource, status: ReportedStatus) => {
+      if (lastStatus[source] === status) return;
+      lastStatus[source] = status;
+      if (source === 'osc7501' && status === 'clear') {
+        // Clearing is not cached, and shell reports after it must reach main again.
+        lastStatus.osc7501 = undefined;
+        lastStatus.osc133 = undefined;
+      }
+      void api.report(session.id, status, source).catch(() => {
+        // A lost one-way report leaves the last state until a repeated or newer report replaces it.
+        if (lastStatus[source] === status) lastStatus[source] = undefined;
+      });
+    };
     const programStatus = term.parser.registerOscHandler(7501, (data) => {
       const status = parseProgramStatus(data);
       if (status === 'probe') {
@@ -107,13 +120,12 @@ function TerminalPane({ context, session, active, connected, generation, profile
         term.input(programStatusReply, false);
         return true;
       }
-      if (status && status !== lastProgramStatus) {
-        lastProgramStatus = status;
-        void api.report(session.id, status).catch(() => {
-          // A lost one-way report leaves the last state until a repeated or newer OSC report replaces it.
-          if (lastProgramStatus === status) lastProgramStatus = undefined;
-        });
-      }
+      if (status) reportStatus('osc7501', status);
+      return true;
+    });
+    const shellStatus = term.parser.registerOscHandler(133, (data) => {
+      const status = parseShellStatus(data);
+      if (status) reportStatus('osc133', status);
       return true;
     });
     term.open(surface);
@@ -324,7 +336,7 @@ function TerminalPane({ context, session, active, connected, generation, profile
       textarea.removeEventListener('focus', onFocus);
       textarea.removeEventListener('blur', onBlur);
       input.dispose(); observer.disconnect(); shown.disconnect(); offTheme();
-      scrollbar.dispose(); command.dispose(); links.dispose(); programStatus.dispose();
+      scrollbar.dispose(); command.dispose(); links.dispose(); programStatus.dispose(); shellStatus.dispose();
       disposeWithWebgl(() => term.dispose());
       terminal.current = null;
       report.current = null;
@@ -580,7 +592,7 @@ export function mount(container: HTMLElement, context: UiContext) {
     click: (sessionId, location) => context.ui.request('click', { sessionId, location }),
     config: () => context.ui.request('config'),
     states: () => context.ui.request('states'),
-    report: (sessionId, status) => context.ui.request('report', { sessionId, status }),
+    report: (sessionId, status, source) => context.ui.request('report', { sessionId, status, source }),
     selectWorkspace: (id) => context.ui.request('workspace-select', { id }),
     address: (machineId) => context.ui.request('address', { machineId }),
     codexOpen: (id, cwd) => context.ui.request('codex-open', { id, cwd }),

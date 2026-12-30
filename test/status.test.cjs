@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { existsSync, mkdirSync, readdirSync } = require('node:fs');
+const { existsSync, mkdirSync, readdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { until } = require('@lengmoxxl/wangcai-testkit');
 const { withWindow, ACTIVE_TERMINAL, createWorkspace, lists, run, screen, tabs } = require('./terminal-agent-ui.cjs');
@@ -93,4 +93,46 @@ test('the terminal answers the OSC 7501 probe and clear resets the row', { timeo
   await page.waitForTimeout(1500);
   assert.equal(await stateOf(page, 0), 'idle', 'terminal output alone does not make the row working');
   await page.keyboard.press('Control+C');
+}));
+
+const shell = (marker) => `printf '\\033]133;${marker}\\007'`;
+
+test('shell integration markers report status, with OSC 7501 taking priority', { timeout: 180000 }, () => withWindow('wangcai-osc133', lists, async ({ home, page }) => {
+  await createWorkspace(page);
+  await run(page, shell('C'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  await run(page, shell('D;1'));
+  await until(async () => (await stateOf(page, 0)) === 'error');
+  assert.match(await row(page, 0).getAttribute('aria-label'), /出错/, 'a failed command is drawn as error');
+  // A prompt after D does not erase the command result.
+  await run(page, shell('A'));
+  await page.waitForTimeout(300);
+  assert.equal(await stateOf(page, 0), 'error', 'a prompt keeps the shell error');
+  await run(page, shell('C'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  // OSC 7501 outranks shell markers while it has a report.
+  await run(page, osc('state=blocked:kind=permission:app=codex'));
+  await until(async () => (await stateOf(page, 0)) === 'blocked');
+  await run(page, shell('D;0'));
+  await run(page, shell('A'));
+  await run(page, shell('C'));
+  await page.waitForTimeout(300);
+  assert.equal(await stateOf(page, 0), 'blocked', 'shell markers do not override OSC 7501');
+  // Clearing OSC 7501 hands control back to shell markers.
+  await run(page, osc('state=clear'));
+  await until(async () => (await stateOf(page, 0)) === 'idle');
+  await run(page, shell('C'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  // A later clear from OSC 7501 still applies after shell markers took over.
+  await run(page, osc('state=clear'));
+  await until(async () => (await stateOf(page, 0)) === 'idle');
+  await run(page, shell('C'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  // A finish reported by the shell shows on the background row.
+  const signal = join(home, 'finish-shell');
+  await run(page, `(while [ ! -e '${signal}' ]; do sleep 0.05; done; ${shell('D;0')}) &`);
+  await createWorkspace(page);
+  writeFileSync(signal, '');
+  await until(async () => (await stateOf(page, 0)) === 'finished');
+  assert.match(await row(page, 0).getAttribute('aria-label'), /已完成/, 'the row names the shell finish');
 }));

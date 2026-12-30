@@ -7,7 +7,7 @@ import type { MainContext } from '@lengmoxxl/sdk/channel';
 import { registerFilePaths } from './file-links/paths';
 import { registerImages } from './images';
 import { terminalMachineOf } from './shared';
-import type { AgentStatus, CodexSettings, Machine, MachineState, ReportedStatus, Session, Workspace } from './shared';
+import type { AgentStatus, CodexSettings, Machine, MachineState, ReportSource, ReportedStatus, Session, Workspace } from './shared';
 
 export const keys = { '<leader>a': { global: true, insert: true, desc: '切到工作区终端', event: 'core:show-view', data: { plugin: 'terminal-agent' } } };
 
@@ -98,6 +98,8 @@ export async function activate(context: MainContext) {
   const handlers: (() => void)[] = [];
   // What each workspace's agent last reported. A workspace with no entry has said nothing yet.
   const agentStates = new Map<string, AgentStatus>();
+  // Workspaces whose status comes from OSC 7501; OSC 133 shell markers rank below it.
+  const programDriven = new Set<string>();
   // What the sidebar was told about each workspace, by topic: a value goes out only when it changes, and a value that
   // cannot be worked out is not sent at all — the row keeps what it last said until it is told again.
   const reported = new Map<string, string>();
@@ -432,6 +434,7 @@ export async function activate(context: MainContext) {
       return;
     }
     workspace.sessionId = created.id;
+    programDriven.delete(workspace.id);
     if (agentStates.has(workspace.id)) setStatus(workspace.id, 'idle');
     return created.id;
   }
@@ -681,16 +684,20 @@ export async function activate(context: MainContext) {
   handlers.push(context.ui.handle('config', () => ({ workspaces, active })));
   handlers.push(context.ui.handle('workspaces', rows));
   handlers.push(context.ui.handle('states', () => [...states.values()]));
-  handlers.push(context.ui.handle('report', ({ sessionId, status }: { sessionId: string; status: ReportedStatus }) => {
+  handlers.push(context.ui.handle('report', ({ sessionId, status, source }: { sessionId: string; status: ReportedStatus; source: ReportSource }) => {
     const workspace = workspaces.find((item) => item.sessionId === sessionId);
-    if (!workspace) return;
-    if (status === 'clear') {
+    if (!workspace || (source !== 'osc7501' && source !== 'osc133')) return;
+    if (source === 'osc7501' && status === 'clear') {
+      programDriven.delete(workspace.id);
       setStatus(workspace.id, 'idle');
       return;
     }
+    if (source === 'osc133' && programDriven.has(workspace.id)) return;
     if (status !== 'idle' && status !== 'working' && status !== 'blocked' && status !== 'error' && status !== 'finished') return;
-    // OpenCode follows its done report with idle; keep the finish until new work, clear, or viewing the row.
-    if (status === 'idle' && agentStates.get(workspace.id) === 'finished') return;
+    if (source === 'osc7501') programDriven.add(workspace.id);
+    const current = agentStates.get(workspace.id);
+    // A trailing idle (OpenCode after done, or a shell prompt after D) keeps a finish, and a shell prompt keeps a shell error too.
+    if (status === 'idle' && (current === 'finished' || (source === 'osc133' && current === 'error'))) return;
     setStatus(workspace.id, status);
   }));
   handlers.push(context.ui.handle('cwd', async ({ workspaceId }: { workspaceId: string }) => {
@@ -832,6 +839,7 @@ export async function activate(context: MainContext) {
       });
     }
     agentStates.delete(id);
+    programDriven.delete(id);
     forget('workspace-status', id);
     forget('workspace-git', id);
     untrackedDirtyAt.delete(id);
@@ -883,6 +891,7 @@ export async function activate(context: MainContext) {
     clearInterval(followTimer);
     clearInterval(gitTimer);
     untrackedDirtyAt.clear();
+    programDriven.clear();
     for (const remove of handlers) remove();
     lifetime.abort();
     for (const { unsubscribe } of connections.values()) unsubscribe?.();

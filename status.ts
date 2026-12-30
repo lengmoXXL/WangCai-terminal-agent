@@ -1,4 +1,4 @@
-import type { ReportedStatus } from './shared';
+import type { AgentStatus, ReportedStatus } from './shared';
 
 // What each OSC 7501 state says about the workspace.
 const states = new Map<string, ReportedStatus>([
@@ -26,4 +26,15 @@ export function parseProgramStatus(data: string): ReportedStatus | 'probe' | und
     if (key === 'state') state = pair.slice(at + 1);
   }
   return state === undefined ? undefined : states.get(state);
+}
+
+/** Reads the payload after OSC 133; into a workspace status. Unknown markers and parameters are ignored. */
+export function parseShellStatus(data: string): AgentStatus | undefined {
+  const [mark, ...parameters] = data.split(';');
+  if (mark === 'C') return 'working';
+  if (mark === 'A' || mark === 'B' || mark === 'I' || mark === 'N' || mark === 'P') return 'idle';
+  if (mark !== 'D') return undefined;
+  const exit = parameters.find((parameter) => /^\d+$/.test(parameter));
+  const failed = (exit !== undefined && exit !== '0') || parameters.some((parameter) => /^err=.+/.test(parameter));
+  return failed ? 'error' : 'finished';
 }
