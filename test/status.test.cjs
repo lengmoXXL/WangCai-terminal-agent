@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { until } = require('@lengmoxxl/wangcai-testkit');
-const { withWindow, ACTIVE_TERMINAL, createWorkspace, lists, run, screen, tabs } = require('./terminal-agent-ui.cjs');
+const { withHome, withWindow, ACTIVE_TERMINAL, createWorkspace, lists, run, screen, tabs } = require('./terminal-agent-ui.cjs');
 
 // Core paints what this plugin reports on the workspace's row, so the state is the row's own attribute.
 const row = (page, at) => tabs(page).nth(at);
@@ -123,7 +123,9 @@ test('shell integration markers report status, with OSC 7501 taking priority', {
   await until(async () => (await stateOf(page, 0)) === 'idle');
   await run(page, shell('C'));
   await until(async () => (await stateOf(page, 0)) === 'working');
-  // A later clear from OSC 7501 still applies after shell markers took over.
+  // A later OSC 7501 report takes priority again, so its clear still applies.
+  await run(page, osc('state=blocked:kind=permission:app=codex'));
+  await until(async () => (await stateOf(page, 0)) === 'blocked');
   await run(page, osc('state=clear'));
   await until(async () => (await stateOf(page, 0)) === 'idle');
   await run(page, shell('C'));
@@ -135,4 +137,49 @@ test('shell integration markers report status, with OSC 7501 taking priority', {
   writeFileSync(signal, '');
   await until(async () => (await stateOf(page, 0)) === 'finished');
   assert.match(await row(page, 0).getAttribute('aria-label'), /已完成/, 'the row names the shell finish');
+}));
+
+test('OSC 7501 aggregates root and child records', { timeout: 180000 }, () => withWindow('wangcai-osc7501-aggregate', lists, async ({ home, page }) => {
+  await createWorkspace(page);
+  await run(page, osc('state=idle:app=opencode'));
+  await run(page, osc('state=working:id=ses_a:app=opencode'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  await run(page, osc('state=working:id=ses_b:app=opencode'));
+  await run(page, osc('state=done:id=ses_a:app=opencode'));
+  await page.waitForTimeout(300);
+  assert.equal(await stateOf(page, 0), 'working', 'one working child keeps the workspace working');
+  await run(page, osc('state=error:id=ses_b:app=opencode'));
+  await until(async () => (await stateOf(page, 0)) === 'error');
+  await run(page, osc('state=working:id=ses_b:app=opencode'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  // A child clear removes that subtree only; another record still drives the row.
+  await run(page, osc('state=blocked:id=ses_parent:app=opencode'));
+  await until(async () => (await stateOf(page, 0)) === 'blocked');
+  await run(page, osc('state=clear:id=ses_parent'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  // All records finished behind the front row show finished.
+  const signal = join(home, 'finish-children');
+  await run(page, `(while [ ! -e '${signal}' ]; do sleep 0.05; done; ${osc('state=done:id=ses_b:app=opencode')}) &`);
+  await createWorkspace(page);
+  writeFileSync(signal, '');
+  await until(async () => (await stateOf(page, 0)) === 'finished');
+  // A root clear removes every child record and resets the row to idle.
+  await row(page, 0).click();
+  await until(async () => (await stateOf(page, 0)) === 'idle');
+  await run(page, osc('state=working:id=ses_c:app=opencode'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  await run(page, osc('state=clear'));
+  await until(async () => (await stateOf(page, 0)) === 'idle');
+}));
+
+test('OSC 7501 status survives reopening the app while the terminal keeps running', { timeout: 180000 }, () => withHome('wangcai-osc7501-reopen', lists, async ({ open }) => {
+  let { page, close } = await open();
+  await createWorkspace(page);
+  await run(page, osc('state=idle:app=opencode'));
+  await run(page, osc('state=working:id=ses_sub:app=opencode'));
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  await close();
+  ({ page, close } = await open());
+  await until(async () => (await stateOf(page, 0)) === 'working');
+  await close();
 }));

@@ -12,9 +12,9 @@ import { trackCommand } from './command';
 import { registerFileLinks } from './file-links/links';
 import { terminalOutput } from './output';
 import { drawScrollbar } from './scrollbar';
-import { parseProgramStatus, parseShellStatus, programStatusReply } from './status';
+import { aggregateStatuses, parseProgramStatus, parseShellStatus, programStatusReply, statusOfOscState } from './status';
 import { imageTooLarge, maxImageBytes, terminalMachineOf } from './shared';
-import type { Config, MachineState, ReportSource, ReportedStatus, Session, Settings, WangcaiAPI, Workspace } from './shared';
+import type { AgentStatus, Config, MachineState, ProgramStatusRecord, ReportSource, ReportedStatus, Session, Settings, WangcaiAPI, Workspace } from './shared';
 import '@xterm/xterm/css/xterm.css';
 import './style.css';
 
@@ -64,7 +64,9 @@ type TerminalConnection = {
   ready: boolean;
 };
 
-type TerminalEvent = { event: 'output' } | { event: 'snapshot'; rows: number; cols: number };
+type TerminalEvent =
+  | { event: 'output' }
+  | { event: 'snapshot'; rows: number; cols: number; program_status?: ProgramStatusRecord[] | null };
 
 function TerminalPane({ context, session, active, connected, generation, profile, machineId }: {
   context: UiContext; session: Session; active: boolean; connected: boolean; generation: number; profile: Settings; machineId: string;
@@ -113,14 +115,33 @@ function TerminalPane({ context, session, active, connected, generation, profile
         if (lastStatus[source] === status) lastStatus[source] = undefined;
       });
     };
+    const records = new Map<string, AgentStatus>();
+    const applyProgramStatus = (data: string): 'probe' | 'report' | undefined => {
+      const report = parseProgramStatus(data);
+      if (report === 'probe') return 'probe';
+      if (!report) return undefined;
+      if (report.status === 'clear') {
+        if (report.id === undefined) {
+          records.clear();
+        } else {
+          for (const key of [...records.keys()]) {
+            if (key === report.id || key.startsWith(`${report.id}/`)) records.delete(key);
+          }
+        }
+      } else {
+        records.set(report.id ?? '', report.status);
+      }
+      return 'report';
+    };
+    const reportProgramStatus = () => reportStatus('osc7501', records.size ? aggregateStatuses(records.values()) : 'clear');
     const programStatus = term.parser.registerOscHandler(7501, (data) => {
-      const status = parseProgramStatus(data);
-      if (status === 'probe') {
+      const result = applyProgramStatus(data);
+      if (result === 'probe') {
         // A program asks before reporting: answer on its input, the way the terminal answers device attributes.
         term.input(programStatusReply, false);
         return true;
       }
-      if (status) reportStatus('osc7501', status);
+      if (result === 'report') reportProgramStatus();
       return true;
     });
     const shellStatus = term.parser.registerOscHandler(133, (data) => {
@@ -224,6 +245,14 @@ function TerminalPane({ context, session, active, connected, generation, profile
               const pause = output.feed(payload);
               if (pause) await pause;
               continue;
+            }
+            if (Array.isArray(event.program_status)) {
+              records.clear();
+              for (const record of event.program_status) {
+                const status = statusOfOscState(record.state);
+                if (status && status !== 'clear') records.set(record.id ?? '', status);
+              }
+              reportProgramStatus();
             }
             // The snapshot confirms attachment. Ctrl+C must work while history is still replaying.
             if (!current.ready) {

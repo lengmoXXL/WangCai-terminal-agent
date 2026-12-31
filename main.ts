@@ -688,8 +688,7 @@ export async function activate(context: MainContext) {
     const workspace = workspaces.find((item) => item.sessionId === sessionId);
     if (!workspace || (source !== 'osc7501' && source !== 'osc133')) return;
     if (source === 'osc7501' && status === 'clear') {
-      programDriven.delete(workspace.id);
-      setStatus(workspace.id, 'idle');
+      if (programDriven.delete(workspace.id)) setStatus(workspace.id, 'idle');
       return;
     }
     if (source === 'osc133' && programDriven.has(workspace.id)) return;

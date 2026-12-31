@@ -6,6 +6,8 @@ export type AgentStatus = WorkspaceStatus | 'blocked' | 'error';
 export type ReportedStatus = AgentStatus | 'clear';
 /** Which terminal protocol reported a status; OSC 7501 outranks shell integration's OSC 133. */
 export type ReportSource = 'osc7501' | 'osc133';
+/** One OSC 7501 record as the terminal node keeps it in snapshots. */
+export interface ProgramStatusRecord { id?: string; state: string }
 
 // The config this plugin accepts: main.ts declares a schema for the same fields.
 export type Font = { family: string; size: number; lineHeight: number };
