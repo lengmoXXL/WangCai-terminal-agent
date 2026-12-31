@@ -65,22 +65,6 @@ function machineList(given: unknown[], warn: (message: string) => void): Machine
 /** What a provider reports in the `git` of a `workspace-git` payload, as the `@lengmoxxl/sdk` README describes it. */
 type WorkspaceGit = { branch: string; ahead: number; behind: number; dirty: boolean };
 
-/** What `git status --porcelain=v2 --branch` printed: the workspace state and whether any untracked entry appeared. */
-function parseGitStatus(stdout: Uint8Array) {
-  const lines = Buffer.from(stdout).toString().split('\n');
-  const head = lines.find((line) => line.startsWith('# branch.head '));
-  const counts = lines.find((line) => line.startsWith('# branch.ab '))?.split(/\s+/).slice(2) ?? [];
-  return {
-    git: {
-      branch: head?.slice('# branch.head '.length).trim() ?? '',
-      ahead: Number(counts[0]?.slice(1)) || 0,
-      behind: Number(counts[1]?.slice(1)) || 0,
-      dirty: lines.some((line) => line !== '' && !line.startsWith('#')),
-    } satisfies WorkspaceGit,
-    untracked: lines.some((line) => line.startsWith('? ')),
-  };
-}
-
 export async function activate(context: MainContext) {
   const path = join(context.host.dataDirectory, 'config.json');
   const settings: { machines: unknown[]; images: { maxCount: number }; codex: CodexSettings } = context.host.config;
@@ -610,11 +594,7 @@ export async function activate(context: MainContext) {
   // A row is named after the directory its shell is in, and a directory read is cheap enough to keep that a second behind at
   // most.
   const followRefresh = 1000;
-  // One 5-second poll checks tracked changes; every 6th poll also checks untracked files.
-  const gitRefresh = 5000;
-  const untrackedEvery = 6;
-  const untrackedDirtyAt = new Map<string, string>();
-  let gitPasses = 0;
+  const gitRefresh = 1000;
   const follow = alone(async () => {
     let changed = false;
     for await (const { workspace, at } of terminals()) {
@@ -639,42 +619,28 @@ export async function activate(context: MainContext) {
     if (changed || announcedFront?.cwd === null) await announce();
   });
   const readGit = alone(async () => {
-    const checkUntracked = ++gitPasses % untrackedEvery === 0;
+    const batches = new Map<string, { node: MachineConnection; workspaces: Array<{ id: string; cwd: string }> }>();
     for await (const { workspace, at } of terminals()) {
       if (!locationIsCurrent(workspace, at)) continue;
-      const { node, cwd } = at;
-      const env = { GIT_OPTIONAL_LOCKS: '0' };
-      const run = (...args: string[]) => node.subprocess.exec('git', args, { cwd, env });
-      let status;
+      const batch = batches.get(workspace.machineId) ?? { node: at.node, workspaces: [] };
+      batch.workspaces.push({ id: workspace.id, cwd: at.cwd });
+      batches.set(workspace.machineId, batch);
+    }
+    for (const { node, workspaces } of batches.values()) {
+      let statuses: Array<WorkspaceGit | { error: string } | null>;
       try {
-        status = await run('-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch',
-          `--untracked-files=${checkUntracked ? 'normal' : 'no'}`);
+        // The published SDK does not expose the node's batch git status yet; every SDK section sends through this channel.
+        statuses = await (node as unknown as { request(op: string, params: Record<string, unknown>, timeout?: number): Promise<unknown> })
+          .request('git_status', { paths: workspaces.map((workspace) => workspace.cwd) }, 20_000) as Array<WorkspaceGit | { error: string } | null>;
       } catch {
-        // The machine or the directory is gone; nothing to say this pass.
+        // The machine or the connection is gone; the next poll retries once it is back.
         continue;
       }
-      if (status.code === 0) {
-        const { git, untracked } = parseGitStatus(status.stdout);
-        if (checkUntracked) {
-          if (untracked) untrackedDirtyAt.set(workspace.id, cwd);
-          else untrackedDirtyAt.delete(workspace.id);
-        }
-        if (untrackedDirtyAt.get(workspace.id) === cwd) git.dirty = true;
-        report('workspace-git', workspace.id, { git });
-        continue;
-      }
-      // When `status` fails, only a directory git cannot work in is no repository; the exit code decides, because the
-      // message git prints is translated.
-      let inside;
-      try {
-        inside = await run('rev-parse', '--is-inside-work-tree');
-      } catch {
-        // The machine or the directory is gone; nothing to say this pass.
-        continue;
-      }
-      if (inside.code !== 0) {
-        untrackedDirtyAt.delete(workspace.id);
-        report('workspace-git', workspace.id, { git: null });
+      for (const [index, workspace] of workspaces.entries()) {
+        const status = statuses[index] ?? null;
+        // A path that could not be read keeps its previous report until a later poll succeeds.
+        if (status && 'error' in status) continue;
+        report('workspace-git', workspace.id, { git: status });
       }
     }
   });
@@ -843,7 +809,6 @@ export async function activate(context: MainContext) {
     programDriven.delete(id);
     forget('workspace-status', id);
     forget('workspace-git', id);
-    untrackedDirtyAt.delete(id);
     acknowledged.delete(id);
     if (active === id) active = undefined;
     save();
@@ -891,7 +856,6 @@ export async function activate(context: MainContext) {
   return async () => {
     clearInterval(followTimer);
     clearInterval(gitTimer);
-    untrackedDirtyAt.clear();
     programDriven.clear();
     for (const remove of handlers) remove();
     lifetime.abort();
