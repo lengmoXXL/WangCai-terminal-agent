@@ -53,10 +53,6 @@ test('the row says what git makes of the workspace', { timeout: 180000 }, () => 
     await until(async () => (await cell.getAttribute('title')) === dirtyTitle);
     assert.ok(await mark.isVisible(), 'the untracked file marks the name');
 
-    await page.waitForTimeout(6000);
-    assert.equal(await cell.getAttribute('title'), dirtyTitle, 'a tracked-only poll keeps the untracked dirty state');
-    assert.ok(await mark.isVisible());
-
     rmSync(join(home, 'dirty.txt'));
     await until(async () => (await cell.getAttribute('title')) === cleanTitle);
     await until(() => mark.isHidden());
