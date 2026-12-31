@@ -19,8 +19,14 @@ async function workspaceFixture(t) {
   const directories = new Map(workspaces.map(workspace => [workspace.sessionId, workspace.cwd]));
   const sessions = workspaces.map(workspace => ({ id: workspace.sessionId, exit_code: null }));
   const state = { status: 'connected', generation: 1, sessions };
+  const listeners = new Set();
   const node = {
-    state, onState: update => update(state),
+    state,
+    onState(update) {
+      listeners.add(update);
+      update(state);
+      return () => listeners.delete(update);
+    },
     disconnect() {},
     pty: { list: async () => sessions, cwd: async id => directories.get(id), close: async () => {} },
     fs: { stat: async () => ({ isDirectory: true }) },
@@ -49,11 +55,30 @@ async function workspaceFixture(t) {
   events.length = 0;
   return {
     directories, events, node, select, sessions,
+    emit: () => { for (const update of listeners) update({ ...state }); },
     cwd: () => handlers.get('cwd')({ workspaceId: 'front' }),
     saved: () => JSON.parse(readFileSync(config, 'utf8')).workspaces,
     poll: async () => { t.mock.timers.tick(1000); await setImmediate(); },
   };
 }
+
+test('a machine reconnect announces the workspace in front again', async t => {
+  const { emit, events, node } = await workspaceFixture(t);
+  node.state.status = 'connecting';
+  emit();
+  await setImmediate();
+  assert.deepEqual(events, []);
+
+  node.state.status = 'connected';
+  node.state.generation = 2;
+  emit();
+  await setImmediate();
+  assert.deepEqual(events, [['workspace:active', 'front']]);
+
+  emit();
+  await setImmediate();
+  assert.deepEqual(events, [['workspace:active', 'front']], 'the same generation is still deduplicated');
+});
 
 test('a live directory read between polls still receives a refresh after the shell changes back', async t => {
   const { cwd, directories, events, poll } = await workspaceFixture(t);

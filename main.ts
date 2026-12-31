@@ -184,12 +184,14 @@ export async function activate(context: MainContext) {
           const state = { ...value, machineId: id };
           states.set(id, state);
           context.ui.publish('state', state);
-          if (id === 'local' && value.status === 'connected' && value.generation !== previous?.generation) {
+          const reconnected = value.status === 'connected' && value.generation !== previous?.generation;
+          if (id === 'local' && reconnected) {
             for (const machineId of Object.keys(codexStored)) void releaseCodex(machineId).catch(() => {
               // A stale forward is released again on the next reconnect; one failed release must not block the rest.
             });
           }
-          void announce().catch((error: Error) => context.log.warn(`Announce: ${error.message}`));
+          // Views that failed while a machine was down only retry when the front is announced again.
+          void announce(reconnected).catch((error: Error) => context.log.warn(`Announce: ${error.message}`));
         });
         return node;
       } catch (error) {
