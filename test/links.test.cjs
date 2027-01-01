@@ -356,25 +356,64 @@ test('a path the machine holds is a link, and a name that only starts one is not
   assert.deepEqual(clicks, [['configs', undefined, undefined]]);
 });
 
-test('an OSC 8 link opens its address in a browser on Command, and its path in its file', async () => {
+test('an OSC 8 link hands any scheme URI over whole, and a path to its file', async () => {
   const { registerFileLinks } = await import('../file-links/links.ts');
   const { term } = lineBuffer('', 24);
-  const opened = [];
   const clicks = [];
   registerFileLinks(term, {
     resolve: async () => ({}),
-    activate: (path) => clicks.push(path),
-    openAddress: (uri) => opened.push(uri),
+    activate: (target, line, column) => clicks.push([target, line, column]),
   });
   const handler = term.options.linkHandler;
   handler.activate({ metaKey: false }, 'https://example.com/a');
-  assert.deepEqual(opened, [], 'a click on its own opens nothing');
+  assert.deepEqual(clicks, [], 'a click on its own opens nothing');
   handler.activate({ metaKey: true }, 'https://example.com/a');
-  assert.deepEqual(opened, ['https://example.com/a'], 'the app is handed the address');
+  handler.activate({ metaKey: true }, 'custom+v1://anything/at-all');
   handler.activate({ metaKey: true }, '/home/user/main.rs:3');
-  assert.deepEqual(clicks, ['/home/user/main.rs'], 'a path handed over this way opens its file');
   handler.activate({ metaKey: true }, 'javascript:alert(1)');
-  assert.deepEqual(opened, ['https://example.com/a'], 'a target that is neither the web nor a file opens nothing');
+  assert.deepEqual(clicks, [
+    ['https://example.com/a', undefined, undefined],
+    ['custom+v1://anything/at-all', undefined, undefined],
+    ['/home/user/main.rs', 3, undefined],
+  ]);
+});
+
+test('scheme links printed as text become links of their own', async () => {
+  const { registerFileLinks } = await import('../file-links/links.ts');
+  const printed = 'run cgi://scripts/gen.sh?x=1 now, exec://git%20status; custom://view/a?tab=1 and x+y://q.';
+  const wrapped = lineBuffer(printed, printed.length);
+  const clicks = [];
+  registerFileLinks(wrapped.term, {
+    resolve: async () => ({}),
+    activate: (...args) => clicks.push(args),
+  });
+  const found = await wrapped.links(1);
+  assert.deepEqual(found.map((one) => one.text), [
+    'cgi://scripts/gen.sh?x=1',
+    'exec://git%20status;',
+    'custom://view/a?tab=1',
+    'x+y://q.',
+  ]);
+  for (const link of found) link.activate({ metaKey: true });
+  assert.deepEqual(clicks, [
+    ['cgi://scripts/gen.sh?x=1'],
+    ['exec://git%20status'],
+    ['custom://view/a?tab=1'],
+    ['x+y://q'],
+  ]);
+  // A scheme with nothing after `://` is not a link, and punctuation after a link is not part of its target.
+  const invalid = lineBuffer('exec:// cgi:// custom://x?y=1.', 60);
+  const links = await (async () => {
+    const calls = [];
+    registerFileLinks(invalid.term, {
+      resolve: async () => ({}),
+      activate: (...args) => calls.push(args),
+    });
+    return { found: await invalid.links(1), calls };
+  })();
+  assert.deepEqual(links.found.map((one) => one.text), ['custom://x?y=1.']);
+  links.found[0].activate({ metaKey: true });
+  assert.deepEqual(links.calls, [['custom://x?y=1']]);
 });
 
 // What the terminal shows: every row, and the part of it a hover left a link on.

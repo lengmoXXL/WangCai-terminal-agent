@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Terminal } from '@xterm/xterm';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
-import { WebLinksAddon } from '@xterm/addon-web-links';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import type { Theme, WorkspaceActive } from '@lengmoxxl/sdk';
@@ -97,10 +96,6 @@ function TerminalPane({ context, session, active, connected, generation, profile
     term.loadAddon(addon);
     // What a program in the terminal copies goes to the system clipboard: OSC 52.
     term.loadAddon(new ClipboardAddon());
-    const openAddress = (uri: string) => { void context.host.open(uri).catch((error: Error) => context.notify.error(error.message)); };
-    // What the terminal prints as a web address is a link the app opens in a browser, on the click that holds
-    // Command: on its own the click stays a click in the terminal.
-    term.loadAddon(new WebLinksAddon((event, uri) => { if (event.metaKey) openAddress(uri); }));
     const lastStatus: Partial<Record<ReportSource, ReportedStatus>> = {};
     const reportStatus = (source: ReportSource, status: ReportedStatus) => {
       if (lastStatus[source] === status) return;
@@ -161,7 +156,6 @@ function TerminalPane({ context, session, active, connected, generation, profile
     const links = registerFileLinks(term, {
       resolve: (paths) => api.resolve(session.id, paths),
       activate: (path, line, column) => { void api.click(session.id, { path, line, column }).catch((error: Error) => context.notify.error(error.message)); },
-      openAddress,
     });
     // Command is what shows a link, and what the click on it opens with.
     const command = trackCommand(term.element!, links.setCommand);

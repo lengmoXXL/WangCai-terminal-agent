@@ -8,15 +8,28 @@ type Reading = FileLocation & { covered: number };
 // The line suffix is one standard form: `:34`, or a range `:334-234` whose end is consumed but not
 // kept — only the start line is recorded.
 const fileTail = /:(?<line>\d+)(?:-\d+)?$/u;
-// A scheme names a place a browser opens, unless a drive letter or a line of a file follows its colon.
-const address = /^(?!file:)(?![A-Za-z]:[\\/])[a-z][\w+.-]*:(?!\d)/i;
+// A scheme names a link of its own, unless a drive letter or a line of a file follows its colon.
+const address = /^(?![A-Za-z]:[\\/])[a-z][\w+.-]*:(?!\d)/i;
 // The punctuation a sentence, a list or a bracket prints after a path, in the alphabets output is printed in.
 const trailingPunctuation = /[.,;:!?'")\]}>、。，；：！？）】」』》]+$/u;
+
+// Any link with a scheme is content; the terminal does not know what a scheme means, it only hands the URI on.
+const uriScheme = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 // What a printed text names, and the line of it a suffix points at.
 function readTail(text: string): FileLocation {
   const tail = fileTail.exec(text);
   return { path: tail ? text.slice(0, -tail[0].length) : text, line: tail ? Number(tail.groups!.line) : undefined };
+}
+
+// A URI needs a scheme and something after `://`.
+function validUri(text: string): boolean {
+  return uriScheme.test(text) && text.slice(text.indexOf('://') + 3).length > 0;
+}
+
+/** The whole text when it is a scheme URI, as an OSC 8 target is. */
+export function contentUri(text: string): string | undefined {
+  return validUri(text) ? text : undefined;
 }
 
 /**
@@ -25,14 +38,6 @@ function readTail(text: string): FileLocation {
  * address is read as a path of its own, which leaves nothing to tell apart, so it is covered whole.
  */
 export function fileLocation(text: string): Reading | undefined {
-  if (/^file:\/\//i.test(text)) {
-    // A URL escapes the spaces a plain path cannot hold, so it is read as a path of its own.
-    try { return { ...readTail(decodeURIComponent(new URL(text).pathname)), covered: text.length }; }
-    catch {
-      // A malformed file URL names no path to open.
-      return;
-    }
-  }
   if (address.test(text)) return;
   // `foo.ts,` names `foo.ts`: what a run of punctuation alone would leave is kept, so `..` stays a path.
   const { path, line } = readTail(text.replace(trailingPunctuation, '') || text);
@@ -49,10 +54,8 @@ const maxPathLength = 1024;
 interface LinkTargets {
   /** What each path is on the machine. */
   resolve(paths: string[]): Promise<Record<string, MachinePath>>;
-  /** Open what was clicked. */
+  /** Open what was clicked: a path with its line suffix, or a scheme URI as it was written. */
   activate(path: string, line?: number, column?: number): void;
-  /** Open a web address in a browser, printed as text or handed over as an OSC 8 link. */
-  openAddress(uri: string): void;
 }
 
 // The wavy line a provider link draws instead of xterm's solid underline: one small wave repeated across the cell.
@@ -119,9 +122,12 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
     // A link opens on the click that holds Command: without it the click stays a click in the shell.
     activate: (event, text) => {
       if (!event.metaKey) return;
-      const location = fileLocation(text);
-      if (location) targets.activate(location.path, location.line, location.column);
-      else if (/^https?:/i.test(text)) targets.openAddress(text);
+      const content = contentUri(text);
+      if (content) targets.activate(content);
+      else {
+        const location = fileLocation(text);
+        if (location) targets.activate(location.path, location.line, location.column);
+      }
     },
   };
 
@@ -242,12 +248,14 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
       const link: ILink = {
         range: { start: parts[0].range.start, end: parts[parts.length - 1].range.end },
         text: candidate.text,
-        decorations: { underline: false, pointerCursor: command },
+        decorations: { underline: Boolean(candidate.uri), pointerCursor: command },
         hover: () => { hovered = { link, parts: parts.flatMap(part => part.mark ? [part.mark] : []) }; refresh(); },
         leave: () => { if (hovered?.link === link) { hovered = undefined; refresh(); } },
-        // The line the text points at is read from the text itself, so the event carries what the path points at.
+        // A content URI is handed over whole; a path carries the line the suffix printed after it names.
         activate: (event: MouseEvent) => {
-          if (event.metaKey) targets.activate(candidate.abs, location.line, location.column);
+          if (!event.metaKey) return;
+          if (candidate.uri) targets.activate(candidate.uri);
+          else targets.activate(candidate.abs, location.line, location.column);
         },
       };
       return link;
@@ -259,14 +267,16 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
       expire();
       const row = readRow(term, y - 1);
       if (!row?.fragments.length) { callback([]); return; }
+      const schemes = schemeCandidates(term, y - 1);
       const remembered = answered.get(y);
       // A cached answer is handed back synchronously: an async gap on every mousemove makes xterm
       // drop and re-hover the link, which flickers the wavy line away before it renders.
-      if (remembered && sameRows(remembered.rows, y)) { emit(remembered.candidates, callback); return; }
+      if (remembered && sameRows(remembered.rows, y)) { emit([...schemes, ...remembered.candidates], callback); return; }
       void search(y, row).then(({ rows, candidates }) => {
         answered.set(y, { rows, candidates });
         // Read the rows again in case xterm reflowed them while the look was out.
-        if (sameRows(rows, y)) emit(candidates, callback);
+        const now = schemeCandidates(term, y - 1);
+        if (sameRows(rows, y)) emit([...now, ...candidates], callback);
         else callback([]);
       }).catch((error: unknown) => {
         // A failed lookup leaves this row without links; the next hover asks again.
@@ -284,7 +294,58 @@ export function registerFileLinks(term: Terminal, targets: LinkTargets) {
 type Row = { text: string; fragments: { text: string; start: number }[] };
 type Part = { row: number; start: number; text: string };
 type Chain = { parts: Part[]; found: MachinePath; text: string; location: Reading };
-type Candidate = { parts: Part[]; text: string; abs: string; location: Reading };
+type Candidate = { parts: Part[]; text: string; abs: string; location: Reading; uri?: string };
+
+// Scheme links printed as text. Any scheme is recognised; what it means is decided by the plugins that listen for
+// the click. A link soft-wrapped by the terminal is read across its rows.
+function schemeCandidates(term: Terminal, rowIndex: number): Candidate[] {
+  const group = wrappedGroup(term, rowIndex);
+  const text = group.rows.map((item) => item.text).join('');
+  if (!text.includes('://')) return [];
+  const found: { start: number; end: number; raw: string; uri: string; covered: number }[] = [];
+  const plain = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/gi;
+  for (const match of text.matchAll(plain)) {
+    const start = match.index!;
+    const raw = match[0];
+    const trimmed = raw.replace(trailingPunctuation, '') || raw;
+    if (!contentUri(trimmed)) continue;
+    found.push({ start, end: start + raw.length, raw, uri: trimmed, covered: trimmed.length });
+  }
+  return found.sort((a, b) => a.start - b.start).flatMap((item) => {
+    const parts: Part[] = [];
+    for (const row of group.rows) {
+      const start = Math.max(item.start, row.offset);
+      const end = Math.min(item.end, row.offset + row.text.length);
+      if (end <= start) continue;
+      parts.push({ row: row.index, start: start - row.offset, text: row.text.slice(start - row.offset, end - row.offset) });
+    }
+    if (!parts.length || !parts.some((part) => part.row === rowIndex)) return [];
+    return [{
+      parts,
+      text: item.raw,
+      abs: item.uri,
+      location: { path: item.uri, covered: item.covered },
+      uri: item.uri,
+    }];
+  });
+}
+
+// The buffer rows a terminal soft wrap joined into one printed line, with each row's offset in the joined text.
+function wrappedGroup(term: Terminal, rowIndex: number) {
+  const buffer = term.buffer.active;
+  let first = rowIndex;
+  while (first > 0 && buffer.getLine(first)?.isWrapped) first -= 1;
+  let last = rowIndex;
+  while (buffer.getLine(last + 1)?.isWrapped) last += 1;
+  const rows: { index: number; text: string; offset: number }[] = [];
+  let offset = 0;
+  for (let at = first; at <= last; at += 1) {
+    const text = buffer.getLine(at)?.translateToString(true) ?? '';
+    rows.push({ index: at, text, offset });
+    offset += text.length;
+  }
+  return { rows };
+}
 
 // One row of output, cut into the runs of visible characters it holds, as the text of each run and where it
 // starts in the row.

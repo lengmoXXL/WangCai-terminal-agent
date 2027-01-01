@@ -494,8 +494,8 @@ export async function activate(context: MainContext) {
     const workspace = workspaces.find((workspace) => workspace.sessionId === sessionId);
     const machine = machines.find((machine) => machine.id === workspace?.machineId);
     const node = machine && nodeFor(machine.id);
-    if (!machine || !node) return undefined;
-    return { machine, node };
+    if (!machine || !node || !workspace) return undefined;
+    return { machine, node, workspaceId: workspace.id };
   }
 
   // The directory a session's paths resolve against, read from the workspace's own location rather than the pty here.
