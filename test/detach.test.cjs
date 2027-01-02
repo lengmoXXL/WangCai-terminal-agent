@@ -1,8 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { until, terminalShows } = require('@lengmoxxl/wangcai-testkit');
-const { withHome, watchErrors, ACTIVE_TERMINAL, createWorkspace, lists, openWorkspaceMenu, openWorkspaces, rows, run, tabs } = require('./terminal-agent-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { withHome, watchErrors, ACTIVE_TERMINAL, terminalShows, createWorkspace, lists, openWorkspaceMenu, openWorkspaces, rows, run, tabs } = require('./terminal-agent-ui.cjs');
 
 // What the pty behind the pane in front is sized at, as its own shell reports it: rows, then columns. The answer
 // carries a mark of its own and is waited for as the numbers it holds, since the line typed to ask for it is

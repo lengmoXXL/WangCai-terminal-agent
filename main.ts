@@ -79,6 +79,8 @@ export async function activate(context: MainContext) {
   }>();
   const states = new Map<string, MachineState>();
   const failures = new Map<string, string>();
+  // Workspaces whose terminal is being created or recovered: their missing session must not announce an empty front.
+  const ensuring = new Set<string>();
   const handlers: (() => void)[] = [];
   // What each workspace's agent last reported. A workspace with no entry has said nothing yet.
   const agentStates = new Map<string, AgentStatus>();
@@ -174,6 +176,35 @@ export async function activate(context: MainContext) {
               // A stale forward is released again on the next reconnect; one failed release must not block the rest.
             });
           }
+          const frontWorkspace = workspaces.find((item) => item.id === active && terminalMachineOf(item) === id);
+          // A node restart drops its old terminals, so only the active session missing from the new node needs recovery.
+          const lostSession = reconnected && frontWorkspace?.sessionId !== undefined
+            && !value.sessions.some((session) => session.id === frontWorkspace.sessionId);
+          if (lostSession && frontWorkspace) {
+            ensuring.add(frontWorkspace.id);
+            void (async () => {
+              const previousSession = frontWorkspace.sessionId;
+              try {
+                await ensure(frontWorkspace);
+                if (frontWorkspace.sessionId !== previousSession) save();
+              } catch (error) {
+                if (frontWorkspace.sessionId !== previousSession) {
+                  if (frontWorkspace.sessionId !== undefined) await nodeFor(terminalMachineOf(frontWorkspace))?.pty.close(frontWorkspace.sessionId).catch(() => {
+                    // The replacement may already have exited; the recorded session still needs restoring.
+                  });
+                  frontWorkspace.sessionId = previousSession;
+                  save(true);
+                }
+                context.log.warn(`Recover ${frontWorkspace.id}: ${error instanceof Error ? error.message : String(error)}`);
+              } finally {
+                ensuring.delete(frontWorkspace.id);
+                await announce(true).catch((error: Error) => context.log.warn(`Announce: ${error.message}`));
+              }
+            })().catch((error: Error) => context.log.warn(`Recover ${frontWorkspace.id}: ${error.message}`));
+            return;
+          }
+          // A disconnected or connecting machine keeps the last announced front; the reconnect announces the new one.
+          if (value.status !== 'connected') return;
           // Views that failed while a machine was down only retry when the front is announced again.
           void announce(reconnected).catch((error: Error) => context.log.warn(`Announce: ${error.message}`));
         });
@@ -420,6 +451,12 @@ export async function activate(context: MainContext) {
       return;
     }
     workspace.sessionId = created.id;
+    const machineState = states.get(terminalMachineOf(workspace));
+    if (machineState) {
+      const next = { ...machineState, sessions: [...machineState.sessions.filter((item) => item.id !== created.id), created] };
+      states.set(machineState.machineId, next);
+      context.ui.publish('state', next);
+    }
     programDriven.delete(workspace.id);
     if (agentStates.has(workspace.id)) setStatus(workspace.id, 'idle');
     return created.id;
@@ -452,9 +489,15 @@ export async function activate(context: MainContext) {
   // The window draws the list from this, and the tab views follow whichever workspace is in front.
   async function announce(forceFront = false) {
     if (lifetime.signal.aborted) return;
+    const workspace = workspaces.find((item) => item.id === active);
+    const machine = workspace && machines.find((machine) => machine.id === workspace.machineId);
+    const session = workspace && sessionFor(workspace);
+    const front: WorkspaceActive | null = machine && workspace && session?.exit_code === null
+      ? { machine, sessionId: session.id, workspaceId: workspace.id, name: nameOf(workspace) }
+      : null;
     context.ui.publish('config', { workspaces, active });
     // The front decides what each row draws, so every row is worked out again here.
-    for (const workspace of workspaces) reportStatus(workspace.id);
+    for (const item of workspaces) reportStatus(item.id);
     const list = rows();
     const shape = shapeOf(list);
     if (shape !== announced) {
@@ -468,12 +511,12 @@ export async function activate(context: MainContext) {
       }
     }
     if (lifetime.signal.aborted) return;
-    const workspace = workspaces.find((item) => item.id === active);
-    const machine = workspace && machines.find((machine) => machine.id === workspace.machineId);
-    const session = workspace && sessionFor(workspace);
-    const front: WorkspaceActive | null = machine && workspace && session?.exit_code === null
-      ? { machine, sessionId: session.id, workspaceId: workspace.id, name: nameOf(workspace) }
-      : null;
+    // A workspace whose terminal is being created or recovered, or whose machine is reconnecting, has no front yet;
+    // keep the last announced one until the shell exists.
+    if (!front && workspace && (
+      ensuring.has(workspace.id)
+      || (workspace.sessionId !== undefined && states.get(terminalMachineOf(workspace))?.status !== 'connected')
+    )) return;
     const previous = announcedFront;
     const next = { shape: JSON.stringify(front), workspaceId: front?.workspaceId, cwd: front ? workspace?.cwd : undefined };
     announcedFront = next;
@@ -713,10 +756,12 @@ export async function activate(context: MainContext) {
     if (afterIndex < 0) workspaces.push(workspace);
     else workspaces.splice(afterIndex + 1, 0, workspace);
     active = workspace.id;
+    ensuring.add(workspace.id);
     try {
       if (!codex) await ensure(workspace);
       else if (cwd) await openCodex(workspace, cwd);
     } catch (error) {
+      ensuring.delete(workspace.id);
       workspaces = workspaces.filter((item) => item !== workspace);
       active = previousActive;
       if (workspace.sessionId !== undefined) {
@@ -734,6 +779,7 @@ export async function activate(context: MainContext) {
       });
       throw error;
     }
+    ensuring.delete(workspace.id);
     save();
     await announce();
     return { id: workspace.id };
@@ -774,12 +820,14 @@ export async function activate(context: MainContext) {
     const workspace = workspaces.find((item) => item.id === id);
     if (!workspace) throw new Error('Unknown workspace');
     active = id;
+    ensuring.add(id);
     try {
       await open(workspace.machineId);
       failures.delete(workspace.machineId);
       await ensure(workspace);
       save();
     } catch (error) {
+      ensuring.delete(id);
       failures.set(workspace.machineId, error instanceof Error ? error.message : String(error));
       await announce().catch((announceError: Error) => {
         // The original failure below is what the caller needs; only log a failed retry announcement.
@@ -787,6 +835,7 @@ export async function activate(context: MainContext) {
       });
       throw error;
     }
+    ensuring.delete(id);
     await announce();
   }));
   handlers.push(context.ui.handle('workspace-close', async ({ id }: { id: string }) => {
