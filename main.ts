@@ -640,6 +640,15 @@ export async function activate(context: MainContext) {
   const gitRefresh = 1000;
   const follow = alone(async () => {
     let changed = false;
+    // Codex names follow the stored directory even while its machine is disconnected.
+    for (const workspace of workspaces) {
+      if (workspace.type !== 'codex' || workspace.manual || !workspace.cwd) continue;
+      const name = posix.basename(workspace.cwd) || '/';
+      if (name !== workspace.name) {
+        workspace.name = name;
+        changed = true;
+      }
+    }
     for await (const { workspace, at } of terminals()) {
       if (workspace.type === 'codex' || !locationIsCurrent(workspace, at)) continue;
       const { node, cwd } = at;
@@ -822,8 +831,11 @@ export async function activate(context: MainContext) {
     active = id;
     ensuring.add(id);
     try {
-      await open(workspace.machineId);
-      failures.delete(workspace.machineId);
+      // A codex workspace still waiting for its directory does not connect until the prompt confirms one.
+      if (workspace.type !== 'codex' || workspace.cwd) {
+        await open(workspace.machineId);
+        failures.delete(workspace.machineId);
+      }
       await ensure(workspace);
       save();
     } catch (error) {

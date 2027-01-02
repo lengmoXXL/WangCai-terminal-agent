@@ -34,8 +34,8 @@ export function contentUri(text: string): string | undefined {
 
 /**
  * What the text points at, or nothing when it names no path. `covered` is how much of the text, counted from its
- * start, the path spans: the line suffix and the punctuation printed after it are not part of it. A `file://`
- * address is read as a path of its own, which leaves nothing to tell apart, so it is covered whole.
+ * start, the path spans: the line suffix and the punctuation printed after it are not part of it. Scheme URIs,
+ * including `file://`, are handled by `contentUri` instead.
  */
 export function fileLocation(text: string): Reading | undefined {
   if (address.test(text)) return;

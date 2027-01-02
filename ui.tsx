@@ -334,7 +334,8 @@ function TerminalPane({ context, session, active, connected, generation, profile
         webgl = new WebglAddon();
         webgl.onContextLoss(fallbackWebgl);
         term.loadAddon(webgl);
-      } catch {
+      } catch (error) {
+        context.log.warn(`WebGL setup: ${error instanceof Error ? error.message : String(error)}`);
         fallbackWebgl();
         return;
       }
